@@ -83,6 +83,21 @@ var _ = Describe("Raw node data", func() {
 			// Note: Nodes.jsonl isn't in any order
 			Expect(nodes[0].ObjectMeta.Name).Should(Equal("nodename4"))
 		})
+
+		It("uses the first InternalIP of a dual-stack node for the direct kubelet URL", func() {
+			var dualStack *v1.Node
+			for _, n := range getReadyNodes(NewMockClusterCache()) {
+				if n.Name == "nodename5" {
+					dualStack = n
+				}
+			}
+			Expect(dualStack).ToNot(BeNil())
+
+			direct, err := setupDirectNodeAPI(dualStack)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(direct.formatEndpoint("stats/summary")).To(
+				Equal("https://[2001:db8::1]:10250/stats/summary"))
+		})
 	})
 
 	// TOOD: Add in cAdvisor tests once cAdvisor data struct is implemented

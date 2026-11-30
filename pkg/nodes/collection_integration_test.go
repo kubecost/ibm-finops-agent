@@ -114,9 +114,9 @@ var _ = Describe("Node data collection with HTTP servers", func() {
 
 	Context("with a local proxy", func() {
 		It("uses the local proxy URL instead of the cluster host", func() {
-			var requestCount int32
+			var requestCount atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				atomic.AddInt32(&requestCount, 1)
+				requestCount.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				w.Write(summaryData)
 			}))
@@ -148,15 +148,15 @@ var _ = Describe("Node data collection with HTTP servers", func() {
 			data, err := nssc.GetNodeData()
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data).To(HaveLen(1))
-			Expect(atomic.LoadInt32(&requestCount)).To(BeNumerically(">=", 1))
+			Expect(requestCount.Load()).To(BeNumerically(">=", 1))
 		})
 	})
 
 	Context("concurrent node collection", func() {
 		It("collects data from multiple nodes concurrently via proxy", func() {
-			var requestCount int32
+			var requestCount atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				atomic.AddInt32(&requestCount, 1)
+				requestCount.Add(1)
 				time.Sleep(10 * time.Millisecond)
 				w.Header().Set("Content-Type", "application/json")
 				w.Write(summaryData)
@@ -192,7 +192,7 @@ var _ = Describe("Node data collection with HTTP servers", func() {
 			data, err := nssc.GetNodeData()
 			Expect(err).ToNot(HaveOccurred())
 			Expect(data).To(HaveLen(5))
-			Expect(atomic.LoadInt32(&requestCount)).To(BeNumerically("==", 5))
+			Expect(requestCount.Load()).To(BeNumerically("==", 5))
 		})
 	})
 

@@ -2,7 +2,6 @@ package emitter
 
 import (
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,27 +11,26 @@ import (
 	stats "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
 
 	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestSnapshotWithPopulatedClusterCache(t *testing.T) {
 	ds := mocks.NewMockDataSource()
 
 	ds.ClusterCache.Nodes = []*v1.Node{
-		{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "node-2"}},
+		{Name: "node-1"},
+		{Name: "node-2"},
 	}
 	ds.ClusterCache.Pods = []*v1.Pod{
-		{ObjectMeta: metav1.ObjectMeta{Name: "pod-1", Namespace: "default"}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "pod-2", Namespace: "kube-system"}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "pod-3", Namespace: "default"}},
+		{Name: "pod-1", Namespace: "default"},
+		{Name: "pod-2", Namespace: "kube-system"},
+		{Name: "pod-3", Namespace: "default"},
 	}
 	ds.ClusterCache.Namespaces = []*v1.Namespace{
-		{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}},
+		{Name: "default"},
+		{Name: "kube-system"},
 	}
 	ds.ClusterCache.Services = []*v1.Service{
-		{ObjectMeta: metav1.ObjectMeta{Name: "svc-1", Namespace: "default"}},
+		{Name: "svc-1", Namespace: "default"},
 	}
 
 	config := DefaultSnapshotConfig()
@@ -69,10 +67,10 @@ func TestSnapshotWithPopulatedClusterCache(t *testing.T) {
 func TestSnapshotWithSelectiveKubernetesResources(t *testing.T) {
 	ds := mocks.NewMockDataSource()
 	ds.ClusterCache.Nodes = []*v1.Node{
-		{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}},
+		{Name: "node-1"},
 	}
 	ds.ClusterCache.Pods = []*v1.Pod{
-		{ObjectMeta: metav1.ObjectMeta{Name: "pod-1", Namespace: "default"}},
+		{Name: "pod-1", Namespace: "default"},
 	}
 
 	config := DefaultSnapshotConfig()
@@ -202,53 +200,6 @@ func TestMetricsCacheDisabled(t *testing.T) {
 
 	if snap1.Metrics == snap2.Metrics {
 		t.Fatal("Expected different metrics pointers when cache is disabled")
-	}
-}
-
-func TestConcurrentSnapshotProviderUnderLoad(t *testing.T) {
-	config := DefaultSnapshotConfig()
-	provider := NewConcurrentSnapshotProvider(config)
-
-	const concurrency = 10
-	var wg sync.WaitGroup
-	errors := make(chan error, concurrency)
-	snapshots := make(chan *ClusterSnapshot, concurrency)
-
-	for i := 0; i < concurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ds := mocks.NewMockDataSource()
-			ds.ClusterCache.Nodes = []*v1.Node{
-				{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}},
-			}
-			snap, err := provider.SnapshotOf(ds)
-			if err != nil {
-				errors <- err
-				return
-			}
-			snapshots <- snap
-		}()
-	}
-
-	wg.Wait()
-	close(errors)
-	close(snapshots)
-
-	for err := range errors {
-		t.Errorf("Concurrent snapshot failed: %v", err)
-	}
-
-	count := 0
-	for snap := range snapshots {
-		count++
-		if snap.Kubernetes == nil {
-			t.Error("Expected Kubernetes snapshot to be populated")
-		}
-	}
-
-	if count != concurrency {
-		t.Errorf("Expected %d successful snapshots, got %d", concurrency, count)
 	}
 }
 

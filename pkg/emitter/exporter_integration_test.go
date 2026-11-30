@@ -249,7 +249,7 @@ func TestMultipleEmittersReceiveSameSnapshot(t *testing.T) {
 	emitters := make([]Emitter, numEmitters)
 	trackers := make([]*snapshotTrackingEmitter, numEmitters)
 
-	for i := 0; i < numEmitters; i++ {
+	for i := range numEmitters {
 		tracker := &snapshotTrackingEmitter{
 			name: fmt.Sprintf("tracker-%d", i),
 		}
@@ -343,7 +343,7 @@ type initTrackingEmitter struct {
 	initialized atomic.Bool
 }
 
-func (e *initTrackingEmitter) ID() EmitterID          { return EmitterID(e.name) }
+func (e *initTrackingEmitter) ID() EmitterID { return EmitterID(e.name) }
 func (e *initTrackingEmitter) Init(_ *ClusterSnapshot) error {
 	e.initialized.Store(true)
 	return nil
@@ -364,8 +364,8 @@ type panickingEmitter struct {
 	name string
 }
 
-func (e *panickingEmitter) ID() EmitterID                                        { return EmitterID(e.name) }
-func (e *panickingEmitter) Init(_ *ClusterSnapshot) error                        { return nil }
+func (e *panickingEmitter) ID() EmitterID                 { return EmitterID(e.name) }
+func (e *panickingEmitter) Init(_ *ClusterSnapshot) error { return nil }
 func (e *panickingEmitter) Emit(_ context.Context, _ *ClusterSnapshot) error {
 	panic("emitter went boom!")
 }
@@ -377,7 +377,7 @@ type snapshotTrackingEmitter struct {
 	snaps []*ClusterSnapshot
 }
 
-func (e *snapshotTrackingEmitter) ID() EmitterID          { return EmitterID(e.name) }
+func (e *snapshotTrackingEmitter) ID() EmitterID                 { return EmitterID(e.name) }
 func (e *snapshotTrackingEmitter) Init(_ *ClusterSnapshot) error { return nil }
 func (e *snapshotTrackingEmitter) Emit(_ context.Context, snapshot *ClusterSnapshot) error {
 	e.count.Add(1)
@@ -393,7 +393,7 @@ type delayEmitter struct {
 	count atomic.Uint32
 }
 
-func (e *delayEmitter) ID() EmitterID          { return EmitterID(e.name) }
+func (e *delayEmitter) ID() EmitterID                 { return EmitterID(e.name) }
 func (e *delayEmitter) Init(_ *ClusterSnapshot) error { return nil }
 func (e *delayEmitter) Emit(_ context.Context, _ *ClusterSnapshot) error {
 	time.Sleep(e.delay)

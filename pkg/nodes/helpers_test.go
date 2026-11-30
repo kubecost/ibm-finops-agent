@@ -8,7 +8,6 @@ import (
 
 	"github.com/ibm/finops-agent/pkg/cluster"
 	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	stats "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
 )
 
@@ -40,10 +39,8 @@ func (m *mockStatsSummaryClient) GetNodeData() ([]*stats.Summary, error) {
 
 func newTestNode(name, ip string, port int32) *v1.Node {
 	return &v1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   name,
-			Labels: map[string]string{},
-		},
+		Name:   name,
+		Labels: map[string]string{},
 		Status: v1.NodeStatus{
 			Conditions: []v1.NodeCondition{
 				{Type: v1.NodeReady, Status: v1.ConditionTrue},

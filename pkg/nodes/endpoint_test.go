@@ -6,30 +6,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var _ = Describe("Endpoint formatting", func() {
-	Context("directNode.formatEndpoint", func() {
-		It("formats an IPv4 address correctly", func() {
-			d := directNode{ip: "10.0.0.1", port: 10250}
-			url := d.formatEndpoint("stats/summary")
-			Expect(url).To(Equal("https://10.0.0.1:10250/stats/summary"))
-		})
-
-		It("formats an IPv6 address with brackets per RFC 3986", func() {
-			d := directNode{ip: "fd00::1", port: 10250}
-			url := d.formatEndpoint("stats/summary")
-			Expect(url).To(Equal("https://[fd00::1]:10250/stats/summary"))
-		})
-
-		It("formats a full IPv6 address with brackets", func() {
-			d := directNode{ip: "2001:0db8:85a3:0000:0000:8a2e:0370:7334", port: 10250}
-			url := d.formatEndpoint("stats/summary")
-			Expect(url).To(Equal("https://[2001:0db8:85a3:0000:0000:8a2e:0370:7334]:10250/stats/summary"))
-		})
-	})
-
 	Context("proxyAPI.formatEndpoint", func() {
 		It("formats the proxy URL correctly", func() {
 			p := proxyAPI{clusterHostURL: "https://kubernetes.default", nodeName: "node-1"}
@@ -50,7 +29,7 @@ var _ = Describe("NodeAddress", func() {
 
 	It("returns error for a node without InternalIP", func() {
 		node := &v1.Node{
-			ObjectMeta: metav1.ObjectMeta{Name: "no-ip-node"},
+			Name: "no-ip-node",
 			Status: v1.NodeStatus{
 				Addresses: []v1.NodeAddress{
 					{Type: v1.NodeExternalIP, Address: "1.2.3.4"},
