@@ -49,6 +49,17 @@ func (ke *KubecostEmitter) ID() emitter.EmitterID {
 	return emitter.KubecostEmitterID
 }
 
+// RequiredComponents returns the snapshot components the emitter reads. It does not use node stats, so a
+// node stats failure does not stop it. Metrics are all-or-nothing, so when any metrics query fails the
+// emitter skips that interval and the adapters keep serving the last complete snapshots.
+func (ke *KubecostEmitter) RequiredComponents() []emitter.SnapshotComponent {
+	return []emitter.SnapshotComponent{
+		emitter.ComponentClusterInfo,
+		emitter.ComponentKubernetes,
+		emitter.ComponentMetrics,
+	}
+}
+
 func (ke *KubecostEmitter) Init(snapshot *emitter.ClusterSnapshot) error {
 	clusterInfo := adapters.NewClusterInfoProviderAdapter(snapshot.ClusterInfo)
 	clusterMap := adapters.NewClusterMapAdapter(snapshot.ClusterInfo)

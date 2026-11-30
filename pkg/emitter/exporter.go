@@ -66,18 +66,15 @@ func (de *defaultExporter) Start(interval time.Duration) bool {
 	go func() {
 		defer de.cancel.Cancel()
 
+		// initialized tracks, by index into de.emitters, which emitters have had Init called. An emitter
+		// whose required snapshot components were not available stays uninitialized and is retried on every
+		// interval, so a failed component at startup delays that emitter instead of stopping the exporter.
+		initialized := make([]bool, len(de.emitters))
+
 		// take a snapshot of the current cluster state
 		snapshot, err := de.snapshotProvider.SnapshotOf(de.ds)
-		if err != nil {
-			log.Errorf("failed to take snapshot for initialization phase: %v", err)
-			return
-		}
-
-		for _, emitter := range de.emitters {
-			if err := emitter.Init(snapshot); err != nil {
-				log.Errorf("failed to initialize emitter %s: %v", emitter.ID(), err)
-			}
-		}
+		logSnapshotError(snapshot, err)
+		de.initEmitters(initialized, snapshot, err)
 
 		for {
 			// use a select statement to receive whichever channel receives data first
@@ -92,18 +89,34 @@ func (de *defaultExporter) Start(interval time.Duration) bool {
 			case <-time.After(interval):
 			}
 
-			// take a snapshot of the current cluster state -- on failure, continue to next iteration
+			// take a snapshot of the current cluster state -- when nothing was collected, continue to next iteration
 			snapshot, err := de.snapshotProvider.SnapshotOf(de.ds)
-			if err != nil {
-				log.Errorf("failed to take snapshot: %v", err)
+			logSnapshotError(snapshot, err)
+			if snapshot == nil {
 				continue
 			}
+
+			// emit only to emitters that were initialized before this interval, and whose required components
+			// are in the snapshot. Emitters that are initialized below get their first emission on the next interval.
+			var emitters []Emitter
+			for i, emitter := range de.emitters {
+				if !initialized[i] {
+					continue
+				}
+				if missing := missingComponents(emitter, snapshot, err); len(missing) > 0 {
+					log.Warnf("[%s] skipping emission, snapshot is missing: %v", emitter.ID(), missing)
+					continue
+				}
+				emitters = append(emitters, emitter)
+			}
+
+			de.initEmitters(initialized, snapshot, err)
 
 			var emitTasks sync.WaitGroup
 
 			// sandbox each emitter.Emit() call to it's own goroutine and trap any panics that occur, logging
 			// the error and emitter id
-			for _, emitter := range de.emitters {
+			for _, emitter := range emitters {
 				emitTasks.Go(func() {
 					if err := emit(runContext, emitter, snapshot); err != nil {
 						log.Errorf("[%s] failed to emit snapshot: %v", emitter.ID(), err)
@@ -117,6 +130,63 @@ func (de *defaultExporter) Start(interval time.Duration) bool {
 	}()
 
 	return true
+}
+
+// initEmitters calls Init on every emitter that has not been initialized yet and whose required snapshot
+// components are present, and marks it initialized. An emitter whose components are missing is left for
+// the next call. An Init that returns an error is logged and not retried.
+func (de *defaultExporter) initEmitters(initialized []bool, snapshot *ClusterSnapshot, snapshotErr error) {
+	for i, emitter := range de.emitters {
+		if initialized[i] {
+			continue
+		}
+
+		if missing := missingComponents(emitter, snapshot, snapshotErr); len(missing) > 0 {
+			log.Warnf("[%s] not initialized yet, snapshot is missing: %v", emitter.ID(), missing)
+			continue
+		}
+
+		initialized[i] = true
+		if err := emitter.Init(snapshot); err != nil {
+			log.Errorf("failed to initialize emitter %s: %v", emitter.ID(), err)
+		}
+	}
+}
+
+// allSnapshotComponents lists every component of a ClusterSnapshot.
+var allSnapshotComponents = []SnapshotComponent{
+	ComponentClusterInfo,
+	ComponentKubernetes,
+	ComponentNodeStats,
+	ComponentMetrics,
+}
+
+// missingComponents returns the components the emitter needs that the snapshot does not hold. An emitter
+// that does not implement ComponentRequirer needs a complete snapshot, meaning one returned without error.
+func missingComponents(emitter Emitter, snapshot *ClusterSnapshot, snapshotErr error) []SnapshotComponent {
+	// no emitter can run without a snapshot, even one that declares no required components
+	if snapshot == nil {
+		return allSnapshotComponents
+	}
+
+	if requirer, ok := emitter.(ComponentRequirer); ok {
+		return snapshot.Missing(requirer.RequiredComponents())
+	}
+
+	if snapshotErr == nil {
+		return nil
+	}
+	return snapshot.Missing(allSnapshotComponents)
+}
+
+// logSnapshotError logs a snapshot failure once per snapshot. The provider does not log failures itself.
+func logSnapshotError(snapshot *ClusterSnapshot, err error) {
+	switch {
+	case err != nil && snapshot == nil:
+		log.Errorf("failed to take snapshot: %v", err)
+	case err != nil:
+		log.Errorf("snapshot is incomplete: %v", err)
+	}
 }
 
 // emit is helper function that handles the emission of a snapshot to a specific emitter

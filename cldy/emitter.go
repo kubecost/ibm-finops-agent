@@ -214,8 +214,8 @@ func (ce *Emitter) ID() emitter.EmitterID {
 //
 // Staleness is tracked from the snapshots the emitter receives, so this works on the
 // foreground collection path (node stats fetched at snapshot time). When node-stats
-// collection fails for every node, the snapshot itself fails upstream and Emit() is not
-// called, so lastSuccessfulNodeCollection stops advancing and the emitter eventually
+// collection fails for every node, the snapshot has no NodeStats and the exporter does not
+// call Emit(), so lastSuccessfulNodeCollection stops advancing and the emitter eventually
 // reports unhealthy.
 func (ce *Emitter) Healthy() bool {
 	ce.nodeStatsMu.RLock()
@@ -290,6 +290,16 @@ func nodeErrorDetails(nodeErrors []error) []errorDetail {
 		})
 	}
 	return details
+}
+
+// RequiredComponents returns the snapshot components the emitter reads: Kubernetes for the cluster ID and
+// metadata, and node stats for the stats samples. It does not use cluster info or metrics, so a failure of
+// either does not stop uploads.
+//
+// When node stats fail entirely, Emit is not called, so lastSuccessfulNodeCollection stops advancing and
+// Healthy reports the staleness as before.
+func (ce *Emitter) RequiredComponents() []emitter.SnapshotComponent {
+	return []emitter.SnapshotComponent{emitter.ComponentKubernetes, emitter.ComponentNodeStats}
 }
 
 func (ce *Emitter) Init(cs *emitter.ClusterSnapshot) error {
