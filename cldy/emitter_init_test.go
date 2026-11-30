@@ -1,0 +1,175 @@
+package cldy
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ibm/finops-agent/pkg/emitter"
+	v1 "k8s.io/api/core/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
+	statsv1 "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
+)
+
+// idRecordingUploader records the cluster IDs it is given.
+type idRecordingUploader struct{ ids []string }
+
+func (u *idRecordingUploader) AddSample(string)             {}
+func (u *idRecordingUploader) RemoveSample(string)          {}
+func (u *idRecordingUploader) SetClusterID(id string)       { u.ids = append(u.ids, id) }
+func (u *idRecordingUploader) LastUploadAttempt() time.Time { return time.Time{} }
+
+func newInitTestEmitter(t *testing.T) (*Emitter, *idRecordingUploader, string) {
+	t.Helper()
+
+	scratch := t.TempDir()
+	uploader := &idRecordingUploader{}
+	ce := &Emitter{
+		config:           EmitterConfig{UploaderConfig: UploaderConfig{ScratchDir: scratch}},
+		Uploader:         uploader,
+		sampleCt:         initialSampleCt,
+		startTime:        time.Now().UTC(),
+		emissionInterval: time.Minute,
+	}
+	return ce, uploader, scratch
+}
+
+func initTestSnapshot(namespaces []*v1.Namespace, nodeStats *emitter.NodeStatsSummary) *emitter.ClusterSnapshot {
+	return &emitter.ClusterSnapshot{
+		Kubernetes: &emitter.KubernetesSnapshot{Namespaces: namespaces},
+		NodeStats:  nodeStats,
+	}
+}
+
+func defaultNamespace(uid string) []*v1.Namespace {
+	return []*v1.Namespace{{Name: "default", UID: k8stypes.UID(uid)}}
+}
+
+// A cluster ID that cannot be determined is a failed Init to retry. Carrying on would hand the uploader an empty
+// ID, which it treats as unknown, and queue samples that never upload.
+func TestInitFailsWithoutAClusterID(t *testing.T) {
+	ce, uploader, scratch := newInitTestEmitter(t)
+
+	noDefault := []*v1.Namespace{{Name: "kube-system", UID: "other"}}
+	err := ce.Init(initTestSnapshot(noDefault, &emitter.NodeStatsSummary{}))
+	if err == nil {
+		t.Fatal("expected Init to fail when there is no default namespace to take the cluster ID from")
+	}
+
+	if len(uploader.ids) != 0 {
+		t.Errorf("the uploader must not be given an unknown cluster ID, got %q", uploader.ids)
+	}
+	if entries, _ := os.ReadDir(scratch); len(entries) != 0 {
+		t.Errorf("a failed Init must not create anything under the scratch directory, found %d entries", len(entries))
+	}
+}
+
+// Init is retried on the next interval after a failure. The sample directory carries a timestamp, so every
+// attempt would otherwise leave its own behind.
+func TestFailedInitDoesNotLeaveSampleDirectories(t *testing.T) {
+	ce, uploader, scratch := newInitTestEmitter(t)
+	namespaces := defaultNamespace("cluster-uid")
+	clusterDir := filepath.Join(scratch, scratchPath, "cluster-uid")
+
+	// no node stats makes writeStatsData fail, after the sample directory has been created
+	for attempt := 1; attempt <= 3; attempt++ {
+		if err := ce.Init(initTestSnapshot(namespaces, nil)); err == nil {
+			t.Fatalf("attempt %d: expected Init to fail without node stats", attempt)
+		}
+
+		entries, err := os.ReadDir(clusterDir)
+		if err != nil {
+			t.Fatalf("attempt %d: %v", attempt, err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("attempt %d: a failed Init left %d sample director(ies) behind", attempt, len(entries))
+		}
+		time.Sleep(2 * time.Millisecond) // the directory name is timestamped in milliseconds
+	}
+
+	nodeStats := &emitter.NodeStatsSummary{Stats: []*statsv1.Summary{{Node: statsv1.NodeStats{NodeName: "node-1"}}}}
+	if err := ce.Init(initTestSnapshot(namespaces, nodeStats)); err != nil {
+		t.Fatalf("expected Init to succeed once node stats are present, got: %v", err)
+	}
+
+	entries, err := os.ReadDir(clusterDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("expected exactly the one sample directory of the successful Init, found %d", len(entries))
+	}
+	if ce.sampleCt != 0 {
+		t.Errorf("expected the sample count to start at 0 after Init, got %d", ce.sampleCt)
+	}
+	if got := uploader.ids[len(uploader.ids)-1]; got != "cluster-uid" {
+		t.Errorf("expected the uploader to be given the cluster ID, got %q", got)
+	}
+}
+
+// An emitter that never initializes keeps Healthy() true, so liveness does not restart the pod for a failure
+// that is limited to this emitter. HealthDetail() is how that state becomes visible.
+func TestNeverInitializedEmitterIsReportedButStaysHealthy(t *testing.T) {
+	grace := initializationGracePeriod()
+
+	tests := map[string]struct {
+		sinceStart  time.Duration
+		initialized bool
+		wantDetail  bool
+	}{
+		"just started":                  {sinceStart: time.Minute, wantDetail: false},
+		"uninitialized within grace":    {sinceStart: grace - time.Minute, wantDetail: false},
+		"uninitialized beyond grace":    {sinceStart: grace + time.Minute, wantDetail: true},
+		"uninitialized for a long time": {sinceStart: 24 * time.Hour, wantDetail: true},
+		"initialized beyond grace":      {sinceStart: grace + time.Minute, initialized: true, wantDetail: false},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ce := &Emitter{
+				startTime: time.Now().UTC().Add(-tt.sinceStart),
+				Uploader:  &stubUploader{},
+			}
+			ce.initialized.Store(tt.initialized)
+
+			if got := ce.HealthDetail() != ""; got != tt.wantDetail {
+				t.Errorf("HealthDetail() reported = %v, want %v (%q)", got, tt.wantDetail, ce.HealthDetail())
+			}
+			if !ce.Healthy() {
+				t.Error("an emitter that was never initialized must not fail liveness")
+			}
+		})
+	}
+}
+
+func TestInitMarksTheEmitterInitialized(t *testing.T) {
+	ce, _, _ := newInitTestEmitter(t)
+	ce.startTime = time.Now().UTC().Add(-24 * time.Hour)
+
+	if ce.HealthDetail() == "" {
+		t.Fatal("expected an emitter that has not been initialized for a day to be reported")
+	}
+
+	nodeStats := &emitter.NodeStatsSummary{Stats: []*statsv1.Summary{{Node: statsv1.NodeStats{NodeName: "node-1"}}}}
+	if err := ce.Init(initTestSnapshot(defaultNamespace("cluster-uid"), nodeStats)); err != nil {
+		t.Fatal(err)
+	}
+
+	if detail := ce.HealthDetail(); detail != "" {
+		t.Errorf("expected nothing to report once Init has succeeded, got %q", detail)
+	}
+}
+
+func TestFailedInitDoesNotMarkTheEmitterInitialized(t *testing.T) {
+	ce, _, _ := newInitTestEmitter(t)
+	ce.startTime = time.Now().UTC().Add(-24 * time.Hour)
+
+	if err := ce.Init(initTestSnapshot(defaultNamespace("cluster-uid"), nil)); err == nil {
+		t.Fatal("expected Init to fail without node stats")
+	}
+
+	if ce.HealthDetail() == "" {
+		t.Error("an emitter whose Init keeps failing is still not initialized")
+	}
+}

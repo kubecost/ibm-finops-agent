@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	gohttp "net/http"
 	"net/http/pprof"
 	"os"
@@ -68,7 +69,8 @@ func main() {
 	// atomically once they are all built to avoid a race with /healthz handler goroutines.
 	var healthCheckers atomic.Pointer[[]emitter.HealthChecker]
 	healthCheck := newEmitterHealthCheck(&healthCheckers)
-	router.HandlerFunc(gohttp.MethodGet, "/healthz", healthzHandler(healthCheck))
+	healthDetail := newEmitterHealthDetail(&healthCheckers)
+	router.HandlerFunc(gohttp.MethodGet, "/healthz", healthzHandler(healthCheck, healthDetail))
 
 	var emitters []emitter.Emitter
 
@@ -195,15 +197,45 @@ func main() {
 
 // healthzHandler returns an HTTP handler for the /healthz liveness endpoint.
 // checker is called on each request; returning false causes a 503 response.
-func healthzHandler(checker func() bool) gohttp.HandlerFunc {
+// A healthy response has an empty body unless detail returns a non-empty description of a degraded
+// state, which is then written as the body. The status stays 200, so the liveness probe is unaffected.
+func healthzHandler(checker func() bool, detail func() string) gohttp.HandlerFunc {
 	return func(w gohttp.ResponseWriter, _ *gohttp.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		if !checker() {
 			w.WriteHeader(gohttp.StatusServiceUnavailable)
 			return
 		}
-		w.Header().Set("Content-Length", "0")
+
+		body := detail()
+		if body == "" {
+			w.Header().Set("Content-Length", "0")
+			w.WriteHeader(gohttp.StatusOK)
+			return
+		}
 		w.WriteHeader(gohttp.StatusOK)
+		_, _ = io.WriteString(w, body+"\n")
+	}
+}
+
+// newEmitterHealthDetail returns a function that joins the degraded-state descriptions of the published
+// emitters that implement emitter.HealthDetailer. It returns an empty string when none has anything to report.
+func newEmitterHealthDetail(checkers *atomic.Pointer[[]emitter.HealthChecker]) func() string {
+	return func() string {
+		published := checkers.Load()
+		if published == nil {
+			return ""
+		}
+
+		var details []string
+		for _, hc := range *published {
+			if detailer, ok := hc.(emitter.HealthDetailer); ok {
+				if detail := detailer.HealthDetail(); detail != "" {
+					details = append(details, detail)
+				}
+			}
+		}
+		return strings.Join(details, "; ")
 	}
 }
 

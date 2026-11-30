@@ -60,18 +60,11 @@ func (ke *KubecostEmitter) RequiredComponents() []emitter.SnapshotComponent {
 	}
 }
 
+// Init prepares the emitter and starts its export controllers.
+//
+// The exporter calls Init again on the next interval when it returns an error, so every step that can fail
+// comes first, before anything is constructed or started, and a failed Init leaves the emitter untouched.
 func (ke *KubecostEmitter) Init(snapshot *emitter.ClusterSnapshot) error {
-	clusterInfo := adapters.NewClusterInfoProviderAdapter(snapshot.ClusterInfo)
-	clusterMap := adapters.NewClusterMapAdapter(snapshot.ClusterInfo)
-	clusterCache := adapters.NewClusterCacheAdapter(snapshot.Kubernetes)
-	metricsQuerier := adapters.NewMetricsQuerierAdapter(snapshot.Metrics)
-
-	// create our updateable adapter that will drive the opencost exporters
-	dataSource := adapters.NewOpenCostDataSourceAdapter(clusterInfo, clusterMap, clusterCache, metricsQuerier, ke.config.QueryResolution)
-
-	costModel := costmodel.NewCostModel(ke.config.ClusterUID, dataSource, ke.cloudCostProvider, clusterCache, clusterMap, dataSource.BatchDuration())
-
-	// Setup exporters for kubecost pipelines
 	bucketConfig, err := os.ReadFile(ke.config.BucketConfigFile)
 	if err != nil {
 		log.Errorf("Failed to initialize bucket output storage, please check your configuration and bucket security settings: %s", err)
@@ -85,6 +78,16 @@ func (ke *KubecostEmitter) Init(snapshot *emitter.ClusterSnapshot) error {
 	}
 
 	log.Infof("Successfully created bucket storage")
+
+	clusterInfo := adapters.NewClusterInfoProviderAdapter(snapshot.ClusterInfo)
+	clusterMap := adapters.NewClusterMapAdapter(snapshot.ClusterInfo)
+	clusterCache := adapters.NewClusterCacheAdapter(snapshot.Kubernetes)
+	metricsQuerier := adapters.NewMetricsQuerierAdapter(snapshot.Metrics)
+
+	// create our updateable adapter that will drive the opencost exporters
+	dataSource := adapters.NewOpenCostDataSourceAdapter(clusterInfo, clusterMap, clusterCache, metricsQuerier, ke.config.QueryResolution)
+
+	costModel := costmodel.NewCostModel(ke.config.ClusterUID, dataSource, ke.cloudCostProvider, clusterCache, clusterMap, dataSource.BatchDuration())
 
 	pipelineConfig := exporter.NewPipelinesExportConfig(ke.config.AppName, ke.config.ClusterUID, ke.config.ClusterName, ke.config.EmitLegacyDateModels, ke.config.EmitKubeModel)
 	if ke.config.EmitAllocationMinuteResolution {

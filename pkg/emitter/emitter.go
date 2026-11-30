@@ -133,7 +133,6 @@ type MetricsSnapshot struct {
 	NodeLabels                           []*source.NodeLabelsResult
 	NamespaceLabels                      []*source.NamespaceLabelsResult
 	PodLabels                            []*source.PodLabelsResult
-	ServiceLabels                        []*source.ServiceLabelsResult
 	DeploymentLabels                     []*source.LabelsResult
 	StatefulSetLabels                    []*source.LabelsResult
 	DaemonSetLabels                      []*source.LabelsResult
@@ -282,6 +281,14 @@ type Emitter interface {
 
 	// Emit emits the `ClusterSnapshot` based on the emitter's implementation.
 	Emit(context.Context, *ClusterSnapshot) error
+}
+
+// HealthDetailer is an optional interface that an Emitter can implement to describe a degraded state that
+// does not fail the liveness check, such as never having been initialized. The agent shows the detail in the
+// body of a healthy /healthz response so that an operator can see it. It returns an empty string when there
+// is nothing to report.
+type HealthDetailer interface {
+	HealthDetail() string
 }
 
 // HealthChecker is an optional interface that an Emitter can implement to participate

@@ -261,3 +261,85 @@ func TestMissingComponents(t *testing.T) {
 		})
 	}
 }
+
+// flakyInitEmitter fails Init `failures` times and then succeeds, recording every call in order.
+type flakyInitEmitter struct {
+	failures int32
+
+	inits atomic.Int32
+	emits atomic.Int32
+
+	mu    sync.Mutex
+	order []string
+}
+
+func (e *flakyInitEmitter) ID() EmitterID { return "flaky-init" }
+
+func (e *flakyInitEmitter) RequiredComponents() []SnapshotComponent {
+	return []SnapshotComponent{ComponentKubernetes}
+}
+
+func (e *flakyInitEmitter) record(call string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.order = append(e.order, call)
+}
+
+func (e *flakyInitEmitter) Init(*ClusterSnapshot) error {
+	if n := e.inits.Add(1); n <= e.failures {
+		e.record("init-failed")
+		return errors.New("init failed")
+	}
+	e.record("init-ok")
+	return nil
+}
+
+func (e *flakyInitEmitter) Emit(context.Context, *ClusterSnapshot) error {
+	e.emits.Add(1)
+	e.record("emit")
+	return nil
+}
+
+func (e *flakyInitEmitter) calls() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.order...)
+}
+
+func TestExporterRetriesInitUntilItSucceeds(t *testing.T) {
+	provider := &scriptedProvider{next: func(int32) (*ClusterSnapshot, error) { return completeSnapshot(), nil }}
+	emitter := &flakyInitEmitter{failures: 3}
+
+	startExporter(t, provider, 20*time.Millisecond, emitter)
+
+	waitUntil(t, func() bool { return emitter.emits.Load() >= 2 })
+
+	calls := emitter.calls()
+	if emitter.inits.Load() != 4 {
+		t.Errorf("expected Init to be called 4 times (3 failures and a success), got %d: %v", emitter.inits.Load(), calls)
+	}
+
+	want := []string{"init-failed", "init-failed", "init-failed", "init-ok", "emit"}
+	for i, call := range want {
+		if i >= len(calls) || calls[i] != call {
+			t.Fatalf("expected the calls to start with %v, got %v", want, calls)
+		}
+	}
+}
+
+func TestExporterNeverEmitsToAnEmitterWhoseInitKeepsFailing(t *testing.T) {
+	provider := &scriptedProvider{next: func(int32) (*ClusterSnapshot, error) { return completeSnapshot(), nil }}
+	broken := &flakyInitEmitter{failures: 1 << 30}
+	healthy := newCountingEmitter("healthy")
+
+	startExporter(t, provider, 20*time.Millisecond, broken, healthy)
+
+	waitUntil(t, func() bool { return healthy.count.Load() >= 3 })
+
+	if broken.emits.Load() != 0 {
+		t.Errorf("an emitter whose Init never succeeded must not be emitted to, got %d emissions", broken.emits.Load())
+	}
+	if broken.inits.Load() < 3 {
+		t.Errorf("expected Init to keep being retried, got %d attempts", broken.inits.Load())
+	}
+}

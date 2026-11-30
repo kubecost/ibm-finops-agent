@@ -66,9 +66,10 @@ func (de *defaultExporter) Start(interval time.Duration) bool {
 	go func() {
 		defer de.cancel.Cancel()
 
-		// initialized tracks, by index into de.emitters, which emitters have had Init called. An emitter
-		// whose required snapshot components were not available stays uninitialized and is retried on every
-		// interval, so a failed component at startup delays that emitter instead of stopping the exporter.
+		// initialized tracks, by index into de.emitters, which emitters have been initialized, meaning Init
+		// returned nil. An emitter whose required snapshot components were not available, or whose Init
+		// failed, stays uninitialized and is retried on every interval, so neither stops the exporter. It
+		// does not receive Emit until it is initialized.
 		initialized := make([]bool, len(de.emitters))
 
 		// take a snapshot of the current cluster state
@@ -133,8 +134,9 @@ func (de *defaultExporter) Start(interval time.Duration) bool {
 }
 
 // initEmitters calls Init on every emitter that has not been initialized yet and whose required snapshot
-// components are present, and marks it initialized. An emitter whose components are missing is left for
-// the next call. An Init that returns an error is logged and not retried.
+// components are present, and marks it initialized once Init returns nil. An emitter whose components are
+// missing, or whose Init returns an error, is left for the next call, so Init must be safe to call again
+// after it failed.
 func (de *defaultExporter) initEmitters(initialized []bool, snapshot *ClusterSnapshot, snapshotErr error) {
 	for i, emitter := range de.emitters {
 		if initialized[i] {
@@ -146,10 +148,11 @@ func (de *defaultExporter) initEmitters(initialized []bool, snapshot *ClusterSna
 			continue
 		}
 
-		initialized[i] = true
 		if err := emitter.Init(snapshot); err != nil {
-			log.Errorf("failed to initialize emitter %s: %v", emitter.ID(), err)
+			log.Errorf("failed to initialize emitter %s, will retry on the next interval: %v", emitter.ID(), err)
+			continue
 		}
+		initialized[i] = true
 	}
 }
 

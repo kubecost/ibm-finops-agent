@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	gohttp "net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
@@ -78,5 +80,63 @@ func TestPublishHealthCheckers(t *testing.T) {
 	}
 	if len(*published) != 2 {
 		t.Fatalf("expected 2 health checkers, got %d", len(*published))
+	}
+}
+
+// detailEmitter is a healthy emitter that also describes a degraded state.
+type detailEmitter struct {
+	fakeHealthChecker
+	detail string
+}
+
+func (d detailEmitter) HealthDetail() string { return d.detail }
+
+func TestHealthzHandler(t *testing.T) {
+	tests := map[string]struct {
+		healthy    bool
+		detail     string
+		wantStatus int
+		wantBody   string
+	}{
+		"healthy with nothing to report": {healthy: true, wantStatus: gohttp.StatusOK, wantBody: ""},
+		"healthy but degraded":           {healthy: true, detail: "cloudability emitter has not been initialized", wantStatus: gohttp.StatusOK, wantBody: "cloudability emitter has not been initialized\n"},
+		"unhealthy":                      {healthy: false, detail: "ignored", wantStatus: gohttp.StatusServiceUnavailable, wantBody: ""},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			handler := healthzHandler(func() bool { return tt.healthy }, func() string { return tt.detail })
+
+			rec := httptest.NewRecorder()
+			handler(rec, httptest.NewRequest(gohttp.MethodGet, "/healthz", nil))
+
+			if rec.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if rec.Body.String() != tt.wantBody {
+				t.Errorf("body = %q, want %q", rec.Body.String(), tt.wantBody)
+			}
+		})
+	}
+}
+
+func TestEmitterHealthDetail(t *testing.T) {
+	var checkers atomic.Pointer[[]emitter.HealthChecker]
+	detail := newEmitterHealthDetail(&checkers)
+
+	if got := detail(); got != "" {
+		t.Errorf("expected no detail before the checkers are published, got %q", got)
+	}
+
+	published := []emitter.HealthChecker{
+		fakeHealthChecker{healthy: true}, // does not implement HealthDetailer
+		detailEmitter{fakeHealthChecker{healthy: true}, "first"},
+		detailEmitter{fakeHealthChecker{healthy: true}, ""}, // nothing to report
+		detailEmitter{fakeHealthChecker{healthy: true}, "second"},
+	}
+	checkers.Store(&published)
+
+	if got := detail(); got != "first; second" {
+		t.Errorf("detail = %q, want %q", got, "first; second")
 	}
 }

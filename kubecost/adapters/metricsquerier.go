@@ -1251,18 +1251,6 @@ func (mqa *MetricsQuerierAdapter) QueryPodLabels(start, end time.Time) *source.F
 	return futureFrom(snapshot.PodLabels)
 }
 
-func (mqa *MetricsQuerierAdapter) QueryServiceLabels(start, end time.Time) *source.Future[source.ServiceLabelsResult] {
-	mqa.lock.RLock()
-	defer mqa.lock.RUnlock()
-
-	snapshot := mqa.metricsSnapshotFor(start, end)
-	if snapshot == nil {
-		return newErrorResult(source.DecodeServiceLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
-	}
-
-	return futureFrom(snapshot.ServiceLabels)
-}
-
 func (mqa *MetricsQuerierAdapter) QueryDeploymentLabels(start, end time.Time) *source.Future[source.LabelsResult] {
 	mqa.lock.RLock()
 	defer mqa.lock.RUnlock()
