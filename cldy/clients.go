@@ -6,9 +6,9 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,24 +17,33 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/aws/aws-sdk-go/aws"                  //nolint:staticcheck // AWS SDK v1 deprecation - will be addressed separately
+	"github.com/aws/aws-sdk-go/aws/session"          //nolint:staticcheck // AWS SDK v1 deprecation - will be addressed separately
+	"github.com/aws/aws-sdk-go/service/s3"           //nolint:staticcheck // AWS SDK v1 deprecation - will be addressed separately
+	"github.com/aws/aws-sdk-go/service/s3/s3manager" //nolint:staticcheck // AWS SDK v1 deprecation - will be addressed separately
 	"github.com/opencost/opencost/core/pkg/log"
 )
 
-const frontdoorBaseURL = "https://frontdoor%s.apptio.com"
-const cloudabilityBaseURL = "https://api%s.cloudability.com"
+// Vars rather than consts so the test suite can point every upload path at a local server.
+var frontdoorBaseURL = "https://frontdoor%s.apptio.com"
+var cloudabilityBaseURL = "https://api%s.cloudability.com"
 
 const contentTypeHeader = "Content-Type"
 const contentMD5 = "Content-MD5"
 const defaultTimeout = time.Second * 10
 const defaultRetries = 3
+const testUploadAttempts = 3
+
+// retryBackoff is the wait after a failed attempt: 2s, 4s, ... The test suite overrides it.
+var retryBackoff = exponentialBackoff
+
+func exponentialBackoff(attempt int) time.Duration {
+	return time.Duration(1<<attempt) * time.Second
+}
+
 const proxyAuthHeader = "Proxy-Authorization"
 
 const frontDoorLoginDescription = "performing login request to FrontDoor using KeyAccess and KeySecret"
@@ -49,6 +58,9 @@ type StorageService interface {
 	Upload(payload UploadPayload) error
 }
 
+// ClientService performs an HTTP request for one of the upload paths. The implementation owns
+// r.Body and closes it (net/http already does; fakes must too), rebuilding it from r.GetBody on
+// retry. The caller owns and closes the returned response body.
 type ClientService interface {
 	Do(r *http.Request, requestDescription string) (*http.Response, error)
 }
@@ -73,6 +85,20 @@ type ApptioServiceImpl struct {
 	CloudabilityURL  string
 	validTil         time.Time
 	CldyUploadClient ClientService
+}
+
+// drainAndClose releases an HTTP response body so that the underlying connection is returned
+// to the pool instead of leaking. There is no recovery action, so failures are logged only.
+func drainAndClose(body io.ReadCloser) {
+	if body == nil {
+		return
+	}
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		log.Debugf("error draining response body: %s", err)
+	}
+	if err := body.Close(); err != nil {
+		log.Debugf("error closing response body: %s", err)
+	}
 }
 
 type CloudabilityClustersUploadResponse struct {
@@ -165,6 +191,22 @@ func NewApptioClient(config ApptioConfig) ApptioClient {
 	httpClient := http.Client{
 		Timeout:   config.Timeout,
 		Transport: netTransport,
+		// Never follow a redirect. This client carries the API key to Frontdoor and PUTs the
+		// whole sample tar to a presigned S3 URL, and since those requests set GetBody so the
+		// retry loop can replay them, net/http would otherwise happily replay the body to
+		// whatever host a 307 or 308 names - including over plain http, since the stdlib does
+		// not block a scheme downgrade on redirect. A redirected upload that answered 200 would
+		// also be recorded as a successful upload, and the local tar deleted. Handing the 3xx
+		// back to the caller instead fails closed: it is not a 200, so the upload is retried
+		// against the original host.
+		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+			if req.Body != nil {
+				if err := req.Body.Close(); err != nil {
+					log.Debugf("error closing the body of a refused redirect: %s", err)
+				}
+			}
+			return http.ErrUseLastResponse
+		},
 	}
 	return ApptioClient{
 		client:     &httpClient,
@@ -175,6 +217,7 @@ func NewApptioClient(config ApptioConfig) ApptioClient {
 type ApptioConfig struct {
 	ClusterName                     string
 	SecretManager                   SecretManager
+	APIKeySecretManager             SecretManager
 	EnvID                           string
 	OpenToken                       string
 	CustomerType                    string
@@ -201,8 +244,10 @@ func BuildProxyFunc(config ApptioConfig) func(*http.Request) (*url.URL, error) {
 	}
 	return func(request *http.Request) (*url.URL, error) {
 		if config.UseProxyForGettingUploadURLOnly {
-			// agent configured to only use proxy for GetUploadURL and frontdoor login requests
-			if request.URL.Path == clustersUploadEndpoint || strings.Contains(request.URL.Path, apikeyloginEndpoint) {
+			// agent configured to only use proxy for presign and frontdoor login requests
+			if request.URL.Path == clustersUploadEndpoint ||
+				request.URL.Path == metricsSampleEndpoint ||
+				strings.Contains(request.URL.Path, apikeyloginEndpoint) {
 				return config.ProxyURL, nil
 			}
 			return nil, nil
@@ -322,33 +367,66 @@ func (s *ApptioServiceImpl) testUpload() error {
 	request.Header.Set(contentMD5, testUpload.UploadHash)
 
 	// Allow multiple attempts for test upload
-	for i := 1; i < 4; i++ {
-		resp, err := s.CldyUploadClient.(ApptioClient).client.Do(request)
-		// Should return 403 with improper url
-		if err == nil && resp != nil && resp.StatusCode == http.StatusForbidden {
-			return nil
-		}
+	return uploadProbe{
+		client:  s.CldyUploadClient.(ApptioClient).client,
+		request: request,
+		requestErrFormat: "Cloudability test HTTPS request failed with error: %s. Please ensure " +
+			"agent is configured to have access to external resources",
+		statusFormat: "Cloudability test upload %d failed with status code: %s",
+		exhaustedErr: "bucket upload exceeded max amount of failures",
+	}.run()
+}
+
+// uploadProbe is the start-up connectivity check shared by both upload paths: it sends a request
+// to a deliberately broken presigned URL and treats the 403 a live bucket returns as proof the
+// destination is reachable. Only the operator-facing wording differs per path.
+type uploadProbe struct {
+	client           *http.Client
+	request          *http.Request
+	requestErrFormat string // transport failure; takes the error string
+	statusFormat     string // unexpected response; takes the attempt number and status
+	exhaustedErr     string // returned once every attempt has failed
+}
+
+func (p uploadProbe) run() error {
+	for i := 1; i <= testUploadAttempts; i++ {
+		resp, err := p.client.Do(p.request)
 		if err != nil {
-			log.Warnf("Cloudability test HTTPS request failed with error: %s. Please ensure agent "+
-				"is configured to have access to external resources", err.Error())
+			log.Warnf(p.requestErrFormat, err.Error())
 		}
 		if resp != nil {
-			log.Warnf("Cloudability test upload %d failed with status code: %s", i, resp.Status)
+			statusCode, status := resp.StatusCode, resp.Status
+			drainAndClose(resp.Body)
+			// Should return 403 with improper url
+			if err == nil && statusCode == http.StatusForbidden {
+				return nil
+			}
+			log.Warnf(p.statusFormat, i, status)
 		}
-		time.Sleep(time.Duration(math.Pow(float64(2), float64(i))))
+		if i < testUploadAttempts {
+			time.Sleep(retryBackoff(i))
+		}
 	}
 
-	return fmt.Errorf("bucket upload exceeded max amount of failures")
+	return errors.New(p.exhaustedErr)
 }
 
 // getUploadURL request to Cloudability to gather the presigned s3 URL that allows the agent to
 // upload to Apptio's S3 bucket
 func (s *ApptioServiceImpl) getUploadURL(payload UploadPayload) (uploadURL string, rErr error) {
 	url := fmt.Sprintf("%s%s", s.CloudabilityURL, clustersUploadEndpoint)
-	body, err := json.Marshal(map[string]interface{}{
+
+	// The Frontdoor API requires a plain semver without a leading "v".
+	// Fall back to "0.0.0" for non-semver strings (e.g. "dev" in local builds).
+	agentVersion := strings.TrimPrefix(payload.AgentVersion, "v")
+	if !semverRegexp.MatchString(agentVersion) {
+		agentVersion = "0.0.0"
+	}
+
+	body, err := json.Marshal(map[string]any{
 		"clusterUID":   payload.ClusterUID,
 		"fileName":     payload.FileName,
-		"agentVersion": payload.AgentVersion,
+		"agentVersion": agentVersion,
 		"uploadHash":   payload.UploadHash,
 	})
 	if err != nil {
@@ -394,41 +472,35 @@ func (s *ApptioServiceImpl) getUploadURL(payload UploadPayload) (uploadURL strin
 	return uploadURL, nil
 }
 
-func (s *ApptioServiceImpl) sendData(payload UploadPayload, uploadURL string) (rErr error) {
-	fileToUpload, err := os.Open(payload.FilePath)
-	if err != nil {
-		return fmt.Errorf("error in opening file to upload: %w", err)
-	}
-	fi, err := fileToUpload.Stat()
-	if err != nil {
-		return err
-	}
-	size := fi.Size()
-
-	request, err := http.NewRequest(http.MethodPut, uploadURL, fileToUpload)
-	if err != nil {
-		return err
-	}
-
-	request.Header.Set(contentTypeHeader, "multipart/form-data")
-	request.Header.Set(contentMD5, payload.UploadHash)
-	request.ContentLength = size
-
-	resp, err := s.CldyUploadClient.Do(request, s3UploadDescription)
-	if err != nil {
-		return err
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("sample upload failed with status code: %d", resp.StatusCode)
-	}
-
-	log.Infof("Successfully uploaded metric sample %s to cloudability", removeQueryParameters(path.Base(uploadURL)))
-	return nil
+func (s *ApptioServiceImpl) sendData(payload UploadPayload, uploadURL string) error {
+	return uploadPayloadToPresignedURL(s.CldyUploadClient, payload, uploadURL)
 }
 
 func (ac ApptioClient) doWithRetry(req *http.Request, requestDescription string) (*http.Response, error) {
-	for i := 1; i < 4; i++ {
+	attempts := ac.maxRetries
+	if attempts <= 0 {
+		attempts = defaultRetries
+	}
+
+	// The transport consumes and closes req.Body on every attempt. A body that cannot be rebuilt
+	// from GetBody is attempted once: retrying it would put an empty body on the wire, which for a
+	// presigned S3 PUT means storing a truncated object.
+	replayable := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
+	if !replayable && attempts > 1 {
+		log.Warnf("%s: request body cannot be replayed (GetBody is nil), attempting once instead of %d times",
+			requestDescription, attempts)
+		attempts = 1
+	}
+
+	for i := 1; i <= attempts; i++ {
+		if i > 1 && req.Body != nil && req.GetBody != nil {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, fmt.Errorf("unable to rewind request body before attempt %d of %s: %w",
+					i, requestDescription, err)
+			}
+			req.Body = body
+		}
 		log.Debugf("Attempt %d: %s", i, requestDescription)
 		resp, err := ac.client.Do(req)
 		if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
@@ -439,14 +511,17 @@ func (ac ApptioClient) doWithRetry(req *http.Request, requestDescription string)
 		}
 		if resp != nil {
 			log.Warnf("Request failed with status code: %s", resp.Status)
+			drainAndClose(resp.Body)
 		}
-		time.Sleep(time.Duration(math.Pow(float64(2), float64(i))))
+		if i < attempts {
+			time.Sleep(retryBackoff(i))
+		}
 	}
 	return nil, fmt.Errorf("failed to complete request after maximum retries")
 }
 
 // Note: All hybrid regions return that region's FrontdoorURL and the US CloudabilitiyURL.
-// Regions are all hardcoded because there is no direct formula from availability zone -> region suffix, 
+// Regions are all hardcoded because there is no direct formula from availability zone -> region suffix,
 // as well as this switch block acts as validation on the region field if changed by the user.
 func getURLsFromRegion(region string) (string, string) {
 	switch region {
@@ -531,8 +606,8 @@ type CustomS3Uploader struct {
 
 func newUploadClient(s3Region string) (*CustomS3Uploader, error) {
 	sess, err := session.NewSession(&aws.Config{
-		Region:     aws.String(s3Region),
-		MaxRetries: aws.Int(3)},
+		Region:     new(s3Region),
+		MaxRetries: new(3)},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("could not establish AWS Session, "+
@@ -546,6 +621,7 @@ func newUploadClient(s3Region string) (*CustomS3Uploader, error) {
 }
 
 func (cs3c CustomS3Client) Upload(payload UploadPayload) (err error) {
+	log.Debugf("Reading payload file for custom S3 upload: %s", payload.FilePath)
 	fileReader, err := os.Open(payload.FilePath)
 	if err != nil {
 		return fmt.Errorf("unable to open metric sample file: %w", err)
@@ -558,8 +634,8 @@ func (cs3c CustomS3Client) Upload(payload UploadPayload) (err error) {
 	}
 
 	sampleToUpload := &s3manager.UploadInput{
-		Bucket: aws.String(cs3c.S3Bucket),
-		Key:    aws.String(key),
+		Bucket: new(cs3c.S3Bucket),
+		Key:    new(key),
 		Body:   fileReader,
 	}
 
@@ -568,6 +644,7 @@ func (cs3c CustomS3Client) Upload(payload UploadPayload) (err error) {
 		return fmt.Errorf("failed to put sample to custom S3 with error: %w. Please ensure agent "+
 			"is configured to have access to external resources", err)
 	}
+	log.Debugf("Finished reading payload file for custom S3 upload: %s", payload.FilePath)
 
 	log.Infof("Successfully uploaded metric sample %s to custom S3 bucket: %s", path.Base(key), cs3c.S3Bucket)
 	return nil
@@ -680,10 +757,8 @@ func newBlobServicePrincipalClient(customBlobUrl string, azureTentantID string, 
 	}
 
 	retryConfig := azblob.ClientOptions{
-		ClientOptions: azcore.ClientOptions{
-			Retry: policy.RetryOptions{
-				MaxRetries: 3,
-			},
+		Retry: policy.RetryOptions{
+			MaxRetries: 3,
 		},
 	}
 	azureClient, err := azblob.NewClient(customBlobUrl, cred, &retryConfig)
@@ -703,6 +778,7 @@ type BlobUploadInput struct {
 }
 
 func (cbc CustomBlobClient) Upload(payload UploadPayload) (err error) {
+	log.Debugf("Reading payload file for custom azure blob upload: %s", payload.FilePath)
 	fileReader, err := os.Open(payload.FilePath)
 	if err != nil {
 		return fmt.Errorf("unable to open metric sample file: %w", err)
@@ -725,6 +801,7 @@ func (cbc CustomBlobClient) Upload(payload UploadPayload) (err error) {
 		return fmt.Errorf("failed to put sample to custom azure blob with error: %s. Please ensure agent "+
 			"is configured to have access to external resources", err)
 	}
+	log.Debugf("Finished reading payload file for custom azure blob upload: %s", payload.FilePath)
 
 	log.Infof("Successfully uploaded metric sample %s to custom azure blob: %s", path.Base(key), cbc.BlobContainerName)
 	return nil

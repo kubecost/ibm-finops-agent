@@ -1,4 +1,4 @@
-FROM golang:1.26.1-alpine AS build-env
+FROM golang:1.27.4-alpine AS build-env
 
 RUN mkdir /app
 WORKDIR /app
@@ -6,25 +6,27 @@ WORKDIR /app
 ARG version=dev
 ARG commit=HEAD
 
-# Copy Opencost Pricing Configs 
-COPY ./ibm-finops-agent/opencost/configs ./opencost/configs
+# Copy Go module files first for better layer caching
+COPY go.mod go.sum ./
+RUN go mod download
 
-# Copy Finops Agent Source 
-COPY ./ibm-finops-agent/go.mod ./ibm-finops-agent/go.mod
-COPY ./ibm-finops-agent/go.sum ./ibm-finops-agent/go.sum
-COPY ./ibm-finops-agent ./ibm-finops-agent
-RUN cd ./ibm-finops-agent && go mod download
+# Copy the entire source code
+COPY . .
 
-# Build the binary
-RUN cd ./ibm-finops-agent/cmd/finops-agent && set -e ;\
-    go build -a -installsuffix cgo \
+# Must stay static (CGO_ENABLED=0): hi/static has no libc
+RUN cd ./cmd/finops-agent && set -e ;\
+    CGO_ENABLED=0 go build -a -installsuffix cgo \
     -ldflags \
     "-X github.com/ibm/finops-agent/pkg/version.Version=${version} \
     -X github.com/ibm/finops-agent/pkg/version.GitCommit=${commit}" \
     -o /go/bin/app
 
 
-FROM redhat/ubi9-minimal:latest
+# Review vex/ibm-finops-agent.openvex.json when changing the base
+# Red Hat Hardened Image (distroless, ships CA certs + tzdata)
+FROM registry.access.redhat.com/hi/static:latest
+# hi/static defaults to /tmp; keep / like the previous ubi9-micro base
+WORKDIR /
 
 ARG commit
 ARG version
@@ -53,9 +55,10 @@ ADD ./opencost/configs/aws.json /models/aws.json
 ADD ./opencost/configs/gcp.json /models/gcp.json
 ADD ./opencost/configs/awsreservationofferings.json /static/awsreservationofferings.json
 ADD ./opencost/configs/alibaba.json /models/alibaba.json
-COPY ./ibm-finops-agent/LICENSE /licenses/LICENSE
+COPY LICENSE /licenses/LICENSE
 
 COPY --from=build-env /go/bin/app /go/bin/app
+# 1001, not the base's 65532: the Helm chart runs every pod as runAsUser/fsGroup 1001
 USER 1001
 
 ENTRYPOINT ["/go/bin/app"]

@@ -1,0 +1,60 @@
+clusterId: "e2e"
+global:
+  federatedStorage:
+    config: |-
+      type: S3
+      config:
+        bucket: kubecost-store
+        endpoint: "localstack:4566"
+        access_key: ""
+        insecure: true
+        signature_version2: false
+        secret_key: ""
+        put_user_metadata:
+          "X-Amz-Acl": "bucket-owner-full-control"
+        http_config:
+          idle_conn_timeout: 90s
+          response_header_timeout: 2m
+          insecure_skip_verify: false
+        trace:
+          enable: true
+        part_size: 134217728
+    existingSecret: ""
+agent:
+  kubecost:
+    enabled: true
+  # Short intervals so usage reaches the bucket within about 80s instead of
+  # 3+ minutes. The self-hosted specs then wait for 2 minutes of data in every
+  # window, about 2m40s after the agent starts.
+  collectorDataSource:
+    # Not lower: the kubelet refreshes CPU stats every 11-19s, and a shorter
+    # scrape makes the collector overstate CPU usage about 3x.
+    scrapeInterval: 30s
+  exporter:
+    emissionInterval: 10s
+  exportIntervals:
+    allocation: 10s
+    asset: 10s
+    heartbeat: 10s
+    diagnostics: 10s
+  cloudability:
+    enabled: true
+    uploadRegion: staging
+    emissionInterval: 10s
+    secret:
+      create: true
+      cloudabilityAccessKey: "XXX"
+      cloudabilitySecretKey: "XXX"
+      cloudabilityEnvId: "XXX"
+# The chart has no value for the kubemodel export interval.
+extraEnvVars:
+  - name: KUBEMODEL_EXPORT_INTERVAL
+    value: 10s
+sidecars:
+  - name: e2e-reader
+    image: busybox:1.37
+    command: ["sleep", "infinity"]
+    volumeMounts:
+      - name: data
+        mountPath: /opt/finops-agent
+        readOnly: true
