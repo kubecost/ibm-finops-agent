@@ -68,9 +68,7 @@ func main() {
 	// Emitters are constructed after the server starts, so healthCheckers is published
 	// atomically once they are all built to avoid a race with /healthz handler goroutines.
 	var healthCheckers atomic.Pointer[[]emitter.HealthChecker]
-	healthCheck := newEmitterHealthCheck(&healthCheckers)
-	healthDetail := newEmitterHealthDetail(&healthCheckers)
-	router.HandlerFunc(gohttp.MethodGet, "/healthz", healthzHandler(healthCheck, healthDetail))
+	router.HandlerFunc(gohttp.MethodGet, "/healthz", newHealthzHandler(&healthCheckers))
 
 	var emitters []emitter.Emitter
 
@@ -193,6 +191,12 @@ func main() {
 	defer exporter.Stop()
 
 	WaitForSignal()
+}
+
+// newHealthzHandler returns the /healthz handler for the emitters published in checkers: liveness comes from
+// their Healthy() and the body of a healthy response from their HealthDetail().
+func newHealthzHandler(checkers *atomic.Pointer[[]emitter.HealthChecker]) gohttp.HandlerFunc {
+	return healthzHandler(newEmitterHealthCheck(checkers), newEmitterHealthDetail(checkers))
 }
 
 // healthzHandler returns an HTTP handler for the /healthz liveness endpoint.

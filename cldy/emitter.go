@@ -232,6 +232,9 @@ func (ce *Emitter) HealthDetail() string {
 	return ce.notInitializedDetail()
 }
 
+// removeAll removes a path and everything under it. It is a variable so that a test can make removal fail.
+var removeAll = os.RemoveAll
+
 func createIfNotExists(path string) error {
 	_, err := os.Stat(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -386,7 +389,7 @@ func (ce *Emitter) Init(cs *emitter.ClusterSnapshot) error {
 	if err != nil {
 		// the retry creates a new sample directory, since the path carries a timestamp, so remove this one
 		// instead of leaving an orphan behind for every failed attempt
-		if rmErr := os.RemoveAll(ce.currentSamplePath); rmErr != nil {
+		if rmErr := removeAll(ce.currentSamplePath); rmErr != nil {
 			log.Warnf("failed to remove the sample directory of a failed initialization: %v", rmErr)
 		}
 		return err

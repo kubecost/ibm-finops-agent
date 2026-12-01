@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	gohttp "net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -138,5 +139,46 @@ func TestEmitterHealthDetail(t *testing.T) {
 
 	if got := detail(); got != "first; second" {
 		t.Errorf("detail = %q, want %q", got, "first; second")
+	}
+}
+
+// TestHealthzEndpoint wires the published emitters to a real HTTP response, the way main does, rather than
+// testing the handler and the aggregation separately.
+func TestHealthzEndpoint(t *testing.T) {
+	var checkers atomic.Pointer[[]emitter.HealthChecker]
+	server := httptest.NewServer(newHealthzHandler(&checkers))
+	defer server.Close()
+
+	get := func(t *testing.T) (int, string) {
+		t.Helper()
+		resp, err := gohttp.Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+
+	// nothing published yet: startup grace
+	if status, body := get(t); status != gohttp.StatusOK || body != "" {
+		t.Errorf("before publication: status=%d body=%q, want 200 and an empty body", status, body)
+	}
+
+	// healthy but degraded: the detail reaches the response and the status stays 200
+	degraded := []emitter.HealthChecker{detailEmitter{fakeHealthChecker{healthy: true}, "emitter never initialized"}}
+	checkers.Store(&degraded)
+	if status, body := get(t); status != gohttp.StatusOK || body != "emitter never initialized\n" {
+		t.Errorf("degraded: status=%d body=%q, want 200 and the detail", status, body)
+	}
+
+	// unhealthy wins over any detail
+	unhealthy := []emitter.HealthChecker{detailEmitter{fakeHealthChecker{healthy: false}, "emitter never initialized"}}
+	checkers.Store(&unhealthy)
+	if status, body := get(t); status != gohttp.StatusServiceUnavailable || body != "" {
+		t.Errorf("unhealthy: status=%d body=%q, want 503 and an empty body", status, body)
 	}
 }

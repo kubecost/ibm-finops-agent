@@ -1,6 +1,7 @@
 package cldy
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -271,5 +272,29 @@ func TestEmitRightAfterInitIsNotDownsampledWithAZeroInterval(t *testing.T) {
 		if ce.shouldDownsample() {
 			t.Fatalf("try %d: an Emit straight after lastEmission was set must proceed when the interval is zero", i)
 		}
+	}
+}
+
+// Failing to clean up after a failed Init must not hide why Init failed, and must not stop the retry.
+func TestFailedInitReportsTheOriginalErrorWhenCleanupFails(t *testing.T) {
+	previous := removeAll
+	defer func() { removeAll = previous }()
+
+	var removed []string
+	removeAll = func(path string) error {
+		removed = append(removed, path)
+		return errors.New("cannot remove")
+	}
+
+	ce, _, _ := newInitTestEmitter(t)
+	err := ce.Init(initTestSnapshot(defaultNamespace("cluster-uid"), nil)) // no node stats: the stats write fails
+	if err == nil {
+		t.Fatal("expected Init to fail without node stats")
+	}
+	if err.Error() == "cannot remove" {
+		t.Error("the cleanup error replaced the error that made Init fail")
+	}
+	if len(removed) != 1 || removed[0] != ce.currentSamplePath {
+		t.Errorf("expected the sample directory %q to be removed once, got %v", ce.currentSamplePath, removed)
 	}
 }
