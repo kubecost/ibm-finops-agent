@@ -221,3 +221,55 @@ func TestLateInitRestartsTheEmissionPacing(t *testing.T) {
 		t.Error("the first exporter interval after Init must not emit: the emission interval has not elapsed")
 	}
 }
+
+// logIfNeverInitialized must return when the emitter is stopped before the grace period ends, and after the
+// grace period whether or not it logged. The log line itself is the same text HealthDetail returns, which
+// TestNeverInitializedEmitterIsReportedButStaysHealthy asserts.
+func TestLogIfNeverInitializedReturnsOnStopAndAfterTheGracePeriod(t *testing.T) {
+	previous := UploadFrequencyDuration
+	defer func() { UploadFrequencyDuration = previous }()
+
+	returnsWithin := func(t *testing.T, what string, ce *Emitter, stop <-chan struct{}) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ce.logIfNeverInitialized(stop)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: logIfNeverInitialized did not return", what)
+		}
+	}
+
+	// a grace period of 3ms: still uninitialized when it ends
+	UploadFrequencyDuration = time.Millisecond
+	uninitialized := &Emitter{startTime: time.Now().UTC().Add(-time.Hour)}
+	returnsWithin(t, "uninitialized after the grace period", uninitialized, nil)
+
+	// initialized by the time the grace period ends
+	initialized := &Emitter{startTime: time.Now().UTC().Add(-time.Hour)}
+	initialized.initialized.Store(true)
+	returnsWithin(t, "initialized after the grace period", initialized, nil)
+
+	// stopped long before a one hour grace period ends
+	UploadFrequencyDuration = time.Hour
+	stop := make(chan struct{})
+	close(stop)
+	returnsWithin(t, "stopped", &Emitter{startTime: time.Now().UTC()}, stop)
+}
+
+// Init restarts lastEmission at the current time. With a zero emission interval the downsampling threshold is
+// that same instant, so an Emit straight after must not be downsampled just because the clock has not moved.
+func TestEmitRightAfterInitIsNotDownsampledWithAZeroInterval(t *testing.T) {
+	ce := &Emitter{emissionInterval: 0}
+
+	// the clock is only compared at its resolution, so a single try could pass by luck
+	for i := range 2000 {
+		ce.lastEmission = time.Now().UTC()
+		if ce.shouldDownsample() {
+			t.Fatalf("try %d: an Emit straight after lastEmission was set must proceed when the interval is zero", i)
+		}
+	}
+}

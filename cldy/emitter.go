@@ -774,7 +774,10 @@ func (ce *Emitter) shouldDownsample() bool {
 	bufferedEmissionInterval := float32(ce.emissionInterval) * .9
 	emissionThreshold := ce.lastEmission.Add(time.Duration(bufferedEmissionInterval))
 
-	if time.Now().UTC().After(emissionThreshold) {
+	// reaching the threshold counts as elapsed. With a zero emission interval the threshold is lastEmission
+	// itself, which Init sets to the current time, so a strict comparison would downsample an Emit that
+	// follows within the clock's resolution.
+	if !time.Now().UTC().Before(emissionThreshold) {
 		ce.lastEmission = ce.lastEmission.Add(ce.emissionInterval)
 		return false
 	}

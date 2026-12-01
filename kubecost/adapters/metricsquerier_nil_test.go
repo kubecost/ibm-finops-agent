@@ -2,10 +2,12 @@ package adapters
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ibm/finops-agent/internal/mocks"
 	"github.com/ibm/finops-agent/pkg/emitter"
 	"github.com/opencost/opencost/core/pkg/clusters"
 	"github.com/opencost/opencost/core/pkg/opencost"
@@ -143,5 +145,121 @@ func TestSnapshotResultsOnlyWrapThroughFutureFrom(t *testing.T) {
 
 	if direct != 1 {
 		t.Errorf("expected only futureFrom to call source.NewFutureFrom, found %d calls", direct)
+	}
+}
+
+// Every Query method of the adapter wraps a snapshot field, so each one has to resolve, whether the snapshot is
+// complete or not. This calls all of them rather than the handful a hand-written test would.
+func TestEveryQueryResolvesForCompleteAndIncompleteSnapshots(t *testing.T) {
+	now := time.Now().UTC()
+	config := emitter.DefaultSnapshotConfig()
+	config.Now = func() time.Time { return now }
+	snapshot, err := emitter.NewConcurrentSnapshotProvider(config).SnapshotOf(mocks.NewMockDataSource())
+	if err != nil {
+		t.Fatalf("failed to create snapshot: %v", err)
+	}
+
+	start := now.Truncate(time.Hour)
+	end := start.Add(time.Hour)
+	complete := NewMetricsQuerierAdapter(snapshot.Metrics)
+	incomplete := NewMetricsQuerierAdapter(&emitter.MetricsSummary{
+		Hourly: []*emitter.MetricsSnapshot{{Window: opencost.NewClosedWindow(start, end)}}, // every result is nil
+	})
+
+	timeType := reflect.TypeFor[time.Time]()
+	args := []reflect.Value{reflect.ValueOf(start), reflect.ValueOf(end)}
+
+	checked := 0
+	for _, adapter := range []struct {
+		name            string
+		adapter         *MetricsQuerierAdapter
+		wantAnError     bool
+		whatItHolds     string
+		expectedAtLeast int
+	}{
+		{"complete snapshot", complete, false, "results for every query", 100},
+		{"incomplete snapshot", incomplete, true, "no results at all", 100},
+	} {
+		v := reflect.ValueOf(adapter.adapter)
+		queries := 0
+
+		for i := 0; i < v.NumMethod(); i++ {
+			method := v.Method(i)
+			mt := method.Type()
+			if mt.NumIn() != 2 || mt.In(0) != timeType || mt.In(1) != timeType || mt.NumOut() != 1 {
+				continue
+			}
+			name := v.Type().Method(i).Name
+
+			future := method.Call(args)[0]
+			await := future.MethodByName("Await")
+			if !await.IsValid() {
+				continue
+			}
+			queries++
+
+			type outcome struct{ err error }
+			done := make(chan outcome, 1)
+			go func() {
+				results := await.Call(nil)
+				var err error
+				if !results[1].IsNil() {
+					err = results[1].Interface().(error)
+				}
+				done <- outcome{err}
+			}()
+
+			select {
+			case got := <-done:
+				if adapter.wantAnError && got.err == nil {
+					t.Errorf("%s: %s resolved without an error although the snapshot holds %s", adapter.name, name, adapter.whatItHolds)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s: %s is still blocked after 5s", adapter.name, name)
+			}
+		}
+
+		if queries < adapter.expectedAtLeast {
+			t.Errorf("%s: only found %d query methods, expected at least %d", adapter.name, queries, adapter.expectedAtLeast)
+		}
+		checked += queries
+	}
+
+	t.Logf("checked %d query calls", checked)
+}
+
+func TestDataSourceUpdateAppliesTheComponentsTheSnapshotHolds(t *testing.T) {
+	start, end, w := testWindow()
+
+	oldInfo := &clusters.ClusterInfo{ID: "old-id"}
+	oldK8s := &emitter.KubernetesSnapshot{}
+	oldMetrics := &emitter.MetricsSnapshot{Window: w, PVActiveMinutes: []*source.PVActiveMinutesResult{{}}}
+
+	infoAdapter := NewClusterInfoProviderAdapter(oldInfo)
+	mapAdapter := NewClusterMapAdapter(oldInfo)
+	ds := NewOpenCostDataSourceAdapter(infoAdapter, mapAdapter, NewClusterCacheAdapter(oldK8s),
+		NewMetricsQuerierAdapter(&emitter.MetricsSummary{Hourly: []*emitter.MetricsSnapshot{oldMetrics}}), time.Minute)
+
+	newInfo := &clusters.ClusterInfo{ID: "new-id"}
+	newK8s := &emitter.KubernetesSnapshot{}
+	newMetrics := &emitter.MetricsSnapshot{Window: w, PVActiveMinutes: []*source.PVActiveMinutesResult{{}, {}, {}}}
+
+	ds.Update(&emitter.ClusterSnapshot{
+		ClusterInfo: newInfo,
+		Kubernetes:  newK8s,
+		Metrics:     &emitter.MetricsSummary{Hourly: []*emitter.MetricsSnapshot{newMetrics}},
+	})
+
+	if got := infoAdapter.GetClusterInfo()[clusters.ClusterInfoIdKey]; got != "new-id" {
+		t.Errorf("cluster info was not updated, got ID %q", got)
+	}
+	if mapAdapter.InfoFor("new-id") == nil {
+		t.Error("cluster map was not updated")
+	}
+	if ds.clusterAdapter.snapshot != newK8s {
+		t.Error("kubernetes data was not updated")
+	}
+	if rows, err := awaitWithin(t, ds.Metrics().QueryPVActiveMinutes(start, end), 5*time.Second); err != nil || len(rows) != 3 {
+		t.Errorf("metrics were not updated, got %d rows, err=%v", len(rows), err)
 	}
 }
