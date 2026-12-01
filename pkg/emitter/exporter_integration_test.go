@@ -48,6 +48,26 @@ func waitForBool(flag *atomic.Bool, timeout time.Duration) bool {
 	return flag.Load()
 }
 
+// stopAndWait stops the exporter and waits for its goroutine to finish the emission round it may be in the
+// middle of. Stop() does not block, so a count read straight after it can still be changing.
+func stopAndWait(t *testing.T, exporter Exporter) {
+	t.Helper()
+
+	exporter.Stop()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		exporter.(*defaultExporter).runState.WaitForReset()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("exporter did not stop within 5s")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Integration: Full exporter lifecycle with real snapshot provider
 // ---------------------------------------------------------------------------
@@ -94,10 +114,10 @@ func TestExporterHandlesSnapshotFailure(t *testing.T) {
 	// Wait until we've had enough snapshot calls to observe both successes and failures.
 	// With failEvery=2, we need at least 3 calls to guarantee at least 1 failure and 2 successes.
 	if !waitForInt32(&callCount, 3, 5*time.Second) {
-		exporter.Stop()
+		stopAndWait(t, exporter)
 		t.Fatalf("Expected at least 3 snapshot calls, got %d", atomic.LoadInt32(&callCount))
 	}
-	exporter.Stop()
+	stopAndWait(t, exporter)
 
 	// Not all snapshots succeed, so emission count should be less than total cycles
 	emitCount := emitter.count.Load()
@@ -220,10 +240,10 @@ func TestExporterRestartAfterStop(t *testing.T) {
 		t.Fatal("Failed to start exporter (first time)")
 	}
 	if !waitForUint32(&emitter.count, 2, 5*time.Second) {
-		exporter.Stop()
+		stopAndWait(t, exporter)
 		t.Fatalf("Expected at least 2 emissions in first run, got %d", emitter.count.Load())
 	}
-	exporter.Stop()
+	stopAndWait(t, exporter)
 	firstRunCount := emitter.count.Load()
 
 	// Second run
@@ -231,10 +251,10 @@ func TestExporterRestartAfterStop(t *testing.T) {
 		t.Fatal("Failed to start exporter (second time)")
 	}
 	if !waitForUint32(&emitter.count, firstRunCount+2, 5*time.Second) {
-		exporter.Stop()
+		stopAndWait(t, exporter)
 		t.Fatalf("Expected at least 2 new emissions in second run, got %d", emitter.count.Load()-firstRunCount)
 	}
-	exporter.Stop()
+	stopAndWait(t, exporter)
 }
 
 // ---------------------------------------------------------------------------
@@ -266,11 +286,11 @@ func TestMultipleEmittersReceiveSameSnapshot(t *testing.T) {
 	// Wait until all emitters have received at least 1 emission
 	for i, tracker := range trackers {
 		if !waitForUint32(&tracker.count, 1, 5*time.Second) {
-			exporter.Stop()
+			stopAndWait(t, exporter)
 			t.Fatalf("Emitter %d received 0 emissions within timeout", i)
 		}
 	}
-	exporter.Stop()
+	stopAndWait(t, exporter)
 
 	// All emitters should have received at least 1 emission
 	for i, tracker := range trackers {
@@ -310,10 +330,10 @@ func TestSlowEmitterDoesNotBlockFastEmitter(t *testing.T) {
 	}
 
 	if !waitForUint32(&slow.count, 3, 5*time.Second) {
-		exporter.Stop()
+		stopAndWait(t, exporter)
 		t.Fatalf("Slow emitter should have at least 3 emissions, got %d", slow.count.Load())
 	}
-	exporter.Stop()
+	stopAndWait(t, exporter)
 
 	fastCount := fast.count.Load()
 	if fastCount < 3 {

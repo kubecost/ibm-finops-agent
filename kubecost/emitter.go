@@ -49,15 +49,22 @@ func (ke *KubecostEmitter) ID() emitter.EmitterID {
 	return emitter.KubecostEmitterID
 }
 
-// RequiredComponents returns the snapshot components the emitter reads. It does not use node stats, so a
-// node stats failure does not stop it. Metrics are all-or-nothing, so when any metrics query fails the
-// emitter skips that interval and the adapters keep serving the last complete snapshots.
-func (ke *KubecostEmitter) RequiredComponents() []emitter.SnapshotComponent {
+// InitComponents returns the snapshot components Init builds the adapters from. It does not read node stats,
+// so a node stats failure does not stop the emitter.
+func (ke *KubecostEmitter) InitComponents() []emitter.SnapshotComponent {
 	return []emitter.SnapshotComponent{
 		emitter.ComponentClusterInfo,
 		emitter.ComponentKubernetes,
 		emitter.ComponentMetrics,
 	}
+}
+
+// EmitComponents returns none: Emit hands the snapshot to the data source adapter, which replaces the data it
+// holds for each component the snapshot has and keeps what it holds for the rest. So when a metrics query
+// fails (metrics are all-or-nothing, so the whole Metrics component is dropped) the emitter still takes the
+// Kubernetes and cluster info updates, and keeps serving the last complete metrics snapshots.
+func (ke *KubecostEmitter) EmitComponents() []emitter.SnapshotComponent {
+	return nil
 }
 
 // Init prepares the emitter and starts its export controllers.

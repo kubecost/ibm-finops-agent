@@ -173,3 +173,51 @@ func TestFailedInitDoesNotMarkTheEmitterInitialized(t *testing.T) {
 		t.Error("an emitter whose Init keeps failing is still not initialized")
 	}
 }
+
+// A failed Init must not start the staleness clock that Healthy() uses. Otherwise an emitter whose Init keeps
+// failing would get the pod restarted once the clock ran out, which takes the other emitters down with it.
+func TestFailedInitDoesNotStartTheNodeStatsStalenessClock(t *testing.T) {
+	ce, _, _ := newInitTestEmitter(t)
+
+	// node stats are present, but writing the sample fails: a node name with a slash is not a valid file name
+	badNode := &emitter.NodeStatsSummary{Stats: []*statsv1.Summary{{Node: statsv1.NodeStats{NodeName: "bad/name"}}}}
+	if err := ce.Init(initTestSnapshot(defaultNamespace("cluster-uid"), badNode)); err == nil {
+		t.Fatal("expected Init to fail when the stats file cannot be written")
+	}
+
+	if !ce.lastSuccessfulNodeCollection.IsZero() {
+		t.Errorf("a failed Init must not record a successful node stats collection, got %s", ce.lastSuccessfulNodeCollection)
+	}
+
+	goodNode := &emitter.NodeStatsSummary{Stats: []*statsv1.Summary{{Node: statsv1.NodeStats{NodeName: "node-1"}}}}
+	if err := ce.Init(initTestSnapshot(defaultNamespace("cluster-uid"), goodNode)); err != nil {
+		t.Fatalf("expected Init to succeed, got: %v", err)
+	}
+	if ce.lastSuccessfulNodeCollection.IsZero() {
+		t.Error("a successful Init records the node stats collection")
+	}
+}
+
+// Init can succeed long after the emitter was built. lastEmission paces Emit and advances one emission interval
+// per emission, so Init has to restart it or the emitter would emit on every exporter interval until it caught up.
+func TestLateInitRestartsTheEmissionPacing(t *testing.T) {
+	ce, _, _ := newInitTestEmitter(t)
+	ce.emissionInterval = 3 * time.Minute
+	ce.lastEmission = time.Now().UTC().Add(-time.Hour) // built an hour ago, initialized only now
+
+	if ce.shouldDownsample() {
+		t.Fatal("test setup: an emitter that is overdue by an hour would emit")
+	}
+
+	// the check above advanced lastEmission by one interval, as an emission does. Put it back
+	ce.lastEmission = time.Now().UTC().Add(-time.Hour)
+
+	nodeStats := &emitter.NodeStatsSummary{Stats: []*statsv1.Summary{{Node: statsv1.NodeStats{NodeName: "node-1"}}}}
+	if err := ce.Init(initTestSnapshot(defaultNamespace("cluster-uid"), nodeStats)); err != nil {
+		t.Fatal(err)
+	}
+
+	if !ce.shouldDownsample() {
+		t.Error("the first exporter interval after Init must not emit: the emission interval has not elapsed")
+	}
+}

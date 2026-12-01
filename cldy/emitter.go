@@ -339,13 +339,17 @@ func nodeErrorDetails(nodeErrors []error) []errorDetail {
 	return details
 }
 
-// RequiredComponents returns the snapshot components the emitter reads: Kubernetes for the cluster ID and
-// metadata, and node stats for the stats samples. It does not use cluster info or metrics, so a failure of
-// either does not stop uploads.
-//
-// When node stats fail entirely, Emit is not called, so lastSuccessfulNodeCollection stops advancing and
-// Healthy reports the staleness as before.
-func (ce *Emitter) RequiredComponents() []emitter.SnapshotComponent {
+// InitComponents returns the snapshot components Init reads: Kubernetes for the cluster ID and node stats for
+// the first stats sample. The emitter does not use cluster info or metrics, so a failure of either does not
+// stop uploads.
+func (ce *Emitter) InitComponents() []emitter.SnapshotComponent {
+	return []emitter.SnapshotComponent{emitter.ComponentKubernetes, emitter.ComponentNodeStats}
+}
+
+// EmitComponents returns the snapshot components Emit reads: node stats for the stats samples and Kubernetes
+// for the metadata. When node stats fail entirely, Emit is not called, so lastSuccessfulNodeCollection stops
+// advancing and Healthy reports the staleness as before.
+func (ce *Emitter) EmitComponents() []emitter.SnapshotComponent {
 	return []emitter.SnapshotComponent{emitter.ComponentKubernetes, emitter.ComponentNodeStats}
 }
 
@@ -378,7 +382,6 @@ func (ce *Emitter) Init(cs *emitter.ClusterSnapshot) error {
 		return err
 	}
 
-	ce.recordNodeStats(cs.NodeStats)
 	err = ce.writeStatsData(cs.NodeStats)
 	if err != nil {
 		// the retry creates a new sample directory, since the path carries a timestamp, so remove this one
@@ -388,6 +391,16 @@ func (ce *Emitter) Init(cs *emitter.ClusterSnapshot) error {
 		}
 		return err
 	}
+
+	// Recorded only now that Init has succeeded. A failed attempt must not start the staleness clock that
+	// Healthy() uses, or an emitter that keeps failing to initialize would get the pod restarted, which is
+	// what leaving it uninitialized (see HealthDetail) is meant to avoid.
+	ce.recordNodeStats(cs.NodeStats)
+
+	// Init can succeed long after NewEmitter, when a component was unavailable at startup. Emission is paced
+	// from lastEmission, which advances one emission interval per emission, so left at its construction time
+	// it would make every exporter interval emit until it caught up.
+	ce.lastEmission = time.Now().UTC()
 
 	ce.sampleCt = 0
 	ce.initialized.Store(true)

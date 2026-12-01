@@ -261,12 +261,18 @@ func (cs *ClusterSnapshot) Missing(required []SnapshotComponent) []SnapshotCompo
 }
 
 // ComponentRequirer is an optional interface that an Emitter can implement to say which snapshot
-// components it needs in order to run. The exporter only calls `Init` and `Emit` on such an emitter
-// with a snapshot that holds every one of them, and retries `Init` on later intervals until it does.
+// components it needs. The exporter only calls `Init` with a snapshot that holds every component in
+// InitComponents, retrying on later intervals until it does, and skips an `Emit` whose snapshot lacks
+// any component in EmitComponents.
 //
 // An emitter that does not implement it is only given complete snapshots (no component failed).
 type ComponentRequirer interface {
-	RequiredComponents() []SnapshotComponent
+	// InitComponents returns the components `Init` reads.
+	InitComponents() []SnapshotComponent
+
+	// EmitComponents returns the components `Emit` cannot run without. An emitter that can carry on with
+	// whatever a snapshot holds, keeping what it already has for the rest, returns none.
+	EmitComponents() []SnapshotComponent
 }
 
 // Emitter is a contract for an implementation which is directly sent cluster data snapshots on

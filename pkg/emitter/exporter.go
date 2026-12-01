@@ -67,7 +67,7 @@ func (de *defaultExporter) Start(interval time.Duration) bool {
 		defer de.cancel.Cancel()
 
 		// initialized tracks, by index into de.emitters, which emitters have been initialized, meaning Init
-		// returned nil. An emitter whose required snapshot components were not available, or whose Init
+		// returned nil. An emitter whose init components were not available, or whose Init
 		// failed, stays uninitialized and is retried on every interval, so neither stops the exporter. It
 		// does not receive Emit until it is initialized.
 		initialized := make([]bool, len(de.emitters))
@@ -97,14 +97,14 @@ func (de *defaultExporter) Start(interval time.Duration) bool {
 				continue
 			}
 
-			// emit only to emitters that were initialized before this interval, and whose required components
-			// are in the snapshot. Emitters that are initialized below get their first emission on the next interval.
+			// emit only to emitters that were initialized before this interval, and whose emit components are
+			// in the snapshot. Emitters that are initialized below get their first emission on the next interval.
 			var emitters []Emitter
 			for i, emitter := range de.emitters {
 				if !initialized[i] {
 					continue
 				}
-				if missing := missingComponents(emitter, snapshot, err); len(missing) > 0 {
+				if missing := missingComponents(emitter, snapshot, err, forEmit); len(missing) > 0 {
 					log.Warnf("[%s] skipping emission, snapshot is missing: %v", emitter.ID(), missing)
 					continue
 				}
@@ -133,17 +133,16 @@ func (de *defaultExporter) Start(interval time.Duration) bool {
 	return true
 }
 
-// initEmitters calls Init on every emitter that has not been initialized yet and whose required snapshot
-// components are present, and marks it initialized once Init returns nil. An emitter whose components are
-// missing, or whose Init returns an error, is left for the next call, so Init must be safe to call again
-// after it failed.
+// initEmitters calls Init on every emitter that has not been initialized yet and whose init components are
+// present, and marks it initialized once Init returns nil. An emitter whose components are missing, or whose
+// Init returns an error, is left for the next call, so Init must be safe to call again after it failed.
 func (de *defaultExporter) initEmitters(initialized []bool, snapshot *ClusterSnapshot, snapshotErr error) {
 	for i, emitter := range de.emitters {
 		if initialized[i] {
 			continue
 		}
 
-		if missing := missingComponents(emitter, snapshot, snapshotErr); len(missing) > 0 {
+		if missing := missingComponents(emitter, snapshot, snapshotErr, forInit); len(missing) > 0 {
 			log.Warnf("[%s] not initialized yet, snapshot is missing: %v", emitter.ID(), missing)
 			continue
 		}
@@ -164,22 +163,40 @@ var allSnapshotComponents = []SnapshotComponent{
 	ComponentMetrics,
 }
 
-// missingComponents returns the components the emitter needs that the snapshot does not hold. An emitter
-// that does not implement ComponentRequirer needs a complete snapshot, meaning one returned without error.
-func missingComponents(emitter Emitter, snapshot *ClusterSnapshot, snapshotErr error) []SnapshotComponent {
+// emitterStage is the stage of an emitter's life that a snapshot is about to be used for.
+type emitterStage int
+
+const (
+	forInit emitterStage = iota
+	forEmit
+)
+
+// missingComponents returns the components the emitter needs for the given stage that the snapshot does not
+// hold. An emitter that does not implement ComponentRequirer needs a complete snapshot, meaning one returned
+// without error, and a snapshot returned with an error never counts as complete, even if every component is
+// present.
+func missingComponents(emitter Emitter, snapshot *ClusterSnapshot, snapshotErr error, stage emitterStage) []SnapshotComponent {
 	// no emitter can run without a snapshot, even one that declares no required components
 	if snapshot == nil {
 		return allSnapshotComponents
 	}
 
 	if requirer, ok := emitter.(ComponentRequirer); ok {
-		return snapshot.Missing(requirer.RequiredComponents())
+		if stage == forInit {
+			return snapshot.Missing(requirer.InitComponents())
+		}
+		return snapshot.Missing(requirer.EmitComponents())
 	}
 
 	if snapshotErr == nil {
 		return nil
 	}
-	return snapshot.Missing(allSnapshotComponents)
+
+	// report what is actually absent when something is, otherwise every component stands for "incomplete"
+	if missing := snapshot.Missing(allSnapshotComponents); len(missing) > 0 {
+		return missing
+	}
+	return allSnapshotComponents
 }
 
 // logSnapshotError logs a snapshot failure once per snapshot. The provider does not log failures itself.

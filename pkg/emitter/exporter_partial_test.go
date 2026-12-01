@@ -59,7 +59,10 @@ func (p *scriptedProvider) SnapshotOf(core.DataSource) (*ClusterSnapshot, error)
 type requiringEmitter struct {
 	t        *testing.T
 	name     string
-	required []SnapshotComponent
+	required []SnapshotComponent // needed by Init, and by Emit unless emitRequired is set
+
+	// emitRequired, when non-nil, replaces required for Emit
+	emitRequired *[]SnapshotComponent
 
 	inits atomic.Int32
 	emits atomic.Int32
@@ -70,16 +73,23 @@ type requiringEmitter struct {
 
 func (e *requiringEmitter) ID() EmitterID { return EmitterID(e.name) }
 
-func (e *requiringEmitter) RequiredComponents() []SnapshotComponent { return e.required }
+func (e *requiringEmitter) InitComponents() []SnapshotComponent { return e.required }
 
-func (e *requiringEmitter) check(s *ClusterSnapshot, what string) {
-	if missing := s.Missing(e.required); len(missing) > 0 {
+func (e *requiringEmitter) EmitComponents() []SnapshotComponent {
+	if e.emitRequired != nil {
+		return *e.emitRequired
+	}
+	return e.required
+}
+
+func (e *requiringEmitter) check(s *ClusterSnapshot, required []SnapshotComponent, what string) {
+	if missing := s.Missing(required); len(missing) > 0 {
 		e.t.Errorf("%s: %s called with a snapshot missing %v", e.name, what, missing)
 	}
 }
 
 func (e *requiringEmitter) Init(s *ClusterSnapshot) error {
-	e.check(s, "Init")
+	e.check(s, e.InitComponents(), "Init")
 	e.inits.Add(1)
 	e.mu.Lock()
 	e.order = append(e.order, "init")
@@ -88,7 +98,7 @@ func (e *requiringEmitter) Init(s *ClusterSnapshot) error {
 }
 
 func (e *requiringEmitter) Emit(_ context.Context, s *ClusterSnapshot) error {
-	e.check(s, "Emit")
+	e.check(s, e.EmitComponents(), "Emit")
 	e.emits.Add(1)
 	e.mu.Lock()
 	e.order = append(e.order, "emit")
@@ -236,6 +246,11 @@ func TestMissingComponents(t *testing.T) {
 
 	declaresNothing := &requiringEmitter{t: t, name: "declares-nothing"}
 	needsMetrics := &requiringEmitter{t: t, name: "needs-metrics", required: []SnapshotComponent{ComponentMetrics}}
+	initOnly := &requiringEmitter{
+		t: t, name: "metrics-for-init-only",
+		required:     []SnapshotComponent{ComponentKubernetes, ComponentMetrics},
+		emitRequired: &[]SnapshotComponent{ComponentKubernetes},
+	}
 	undeclared := newCountingEmitter("undeclared")
 
 	tests := []struct {
@@ -243,19 +258,24 @@ func TestMissingComponents(t *testing.T) {
 		emitter  Emitter
 		snapshot *ClusterSnapshot
 		err      error
+		stage    emitterStage
 		want     int // number of missing components
 	}{
-		{"nil snapshot, emitter declares nothing", declaresNothing, nil, failure, len(allSnapshotComponents)},
-		{"nil snapshot, undeclared emitter", undeclared, nil, nil, len(allSnapshotComponents)},
-		{"requirer, component present despite the error", needsMetrics, without(full, ComponentNodeStats), failure, 0},
-		{"requirer, component missing", needsMetrics, without(full, ComponentMetrics), failure, 1},
-		{"undeclared emitter, complete snapshot", undeclared, full, nil, 0},
-		{"undeclared emitter, incomplete snapshot", undeclared, without(full, ComponentNodeStats), failure, 1},
+		{"nil snapshot, emitter declares nothing", declaresNothing, nil, failure, forInit, len(allSnapshotComponents)},
+		{"nil snapshot, undeclared emitter", undeclared, nil, nil, forEmit, len(allSnapshotComponents)},
+		{"requirer, component present despite the error", needsMetrics, without(full, ComponentNodeStats), failure, forEmit, 0},
+		{"requirer, component missing", needsMetrics, without(full, ComponentMetrics), failure, forEmit, 1},
+		{"metrics needed for init, missing at init", initOnly, without(full, ComponentMetrics), failure, forInit, 1},
+		{"metrics needed for init only, missing at emit", initOnly, without(full, ComponentMetrics), failure, forEmit, 0},
+		{"undeclared emitter, complete snapshot", undeclared, full, nil, forEmit, 0},
+		{"undeclared emitter, incomplete snapshot", undeclared, without(full, ComponentNodeStats), failure, forEmit, 1},
+		// every component is present but the provider still returned an error: not a complete snapshot
+		{"undeclared emitter, all components but an error", undeclared, full, failure, forEmit, len(allSnapshotComponents)},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := missingComponents(test.emitter, test.snapshot, test.err); len(got) != test.want {
+			if got := missingComponents(test.emitter, test.snapshot, test.err, test.stage); len(got) != test.want {
 				t.Errorf("expected %d missing components, got %v", test.want, got)
 			}
 		})
@@ -275,7 +295,11 @@ type flakyInitEmitter struct {
 
 func (e *flakyInitEmitter) ID() EmitterID { return "flaky-init" }
 
-func (e *flakyInitEmitter) RequiredComponents() []SnapshotComponent {
+func (e *flakyInitEmitter) InitComponents() []SnapshotComponent {
+	return []SnapshotComponent{ComponentKubernetes}
+}
+
+func (e *flakyInitEmitter) EmitComponents() []SnapshotComponent {
 	return []SnapshotComponent{ComponentKubernetes}
 }
 
@@ -341,5 +365,34 @@ func TestExporterNeverEmitsToAnEmitterWhoseInitKeepsFailing(t *testing.T) {
 	}
 	if broken.inits.Load() < 3 {
 		t.Errorf("expected Init to keep being retried, got %d attempts", broken.inits.Load())
+	}
+}
+
+func TestExporterKeepsEmittingWhenOnlyInitNeededTheMissingComponent(t *testing.T) {
+	// metrics are there for Init, then every later snapshot lacks them. An emitter that reads metrics for Init
+	// only keeps getting emissions, and one that needs them for Emit does not.
+	provider := &scriptedProvider{next: func(call int32) (*ClusterSnapshot, error) {
+		if call == 1 {
+			return completeSnapshot(), nil
+		}
+		return without(completeSnapshot(), ComponentMetrics), errors.New("metrics query failed")
+	}}
+
+	initOnly := &requiringEmitter{
+		t: t, name: "metrics-for-init-only",
+		required:     []SnapshotComponent{ComponentKubernetes, ComponentMetrics},
+		emitRequired: &[]SnapshotComponent{ComponentKubernetes},
+	}
+	needsMetrics := &requiringEmitter{t: t, name: "metrics-for-emit", required: []SnapshotComponent{ComponentKubernetes, ComponentMetrics}}
+
+	startExporter(t, provider, 20*time.Millisecond, initOnly, needsMetrics)
+
+	waitUntil(t, func() bool { return initOnly.emits.Load() >= 4 })
+
+	if initOnly.inits.Load() != 1 {
+		t.Errorf("expected one Init, got %d", initOnly.inits.Load())
+	}
+	if needsMetrics.emits.Load() != 0 {
+		t.Errorf("an emitter that needs metrics to emit must be skipped, got %d emissions", needsMetrics.emits.Load())
 	}
 }

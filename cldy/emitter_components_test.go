@@ -7,17 +7,20 @@ import (
 	"github.com/ibm/finops-agent/pkg/emitter"
 )
 
-func TestRequiredComponents(t *testing.T) {
+func TestComponents(t *testing.T) {
 	var _ emitter.ComponentRequirer = (*Emitter)(nil)
+	ce := &Emitter{}
 
-	got := (&Emitter{}).RequiredComponents()
 	want := []emitter.SnapshotComponent{emitter.ComponentKubernetes, emitter.ComponentNodeStats}
-	if !slices.Equal(got, want) {
-		t.Errorf("expected %v, got %v", want, got)
+	if got := ce.InitComponents(); !slices.Equal(got, want) {
+		t.Errorf("InitComponents() = %v, want %v", got, want)
+	}
+	if got := ce.EmitComponents(); !slices.Equal(got, want) {
+		t.Errorf("EmitComponents() = %v, want %v", got, want)
 	}
 
 	for _, notRead := range []emitter.SnapshotComponent{emitter.ComponentMetrics, emitter.ComponentClusterInfo} {
-		if slices.Contains(got, notRead) {
+		if slices.Contains(ce.InitComponents(), notRead) || slices.Contains(ce.EmitComponents(), notRead) {
 			t.Errorf("the cloudability emitter does not read %q, so its failure must not stop uploads", notRead)
 		}
 	}
