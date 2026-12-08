@@ -14,7 +14,8 @@ concurrency:
 permissions: {}
 
 env:
-  IMAGE_TAG_BASE: "gcr.io/${{ vars.GCR_PROJECT_ID }}/agent"
+  # Matches the registry integration-ci-cd pushes PR builds to. This job only builds.
+  IMAGE_TAG_BASE: "icr.io/kubecost/agent-pr"
 
 jobs:
   build_test_agent:

@@ -96,4 +96,4 @@ Clean up with `kind delete cluster --name agent-test && rm test-values.yaml`.
 
 ## CI
 
-PR builds are pushed to `icr.io/kubecost/agent:pr-<PR>-<sha>` (amd64, arm64, s390x); a bot comments the tag on the PR.
+PR builds are pushed to `icr.io/kubecost/agent-pr:pr-<PR>-<sha>` (amd64, arm64, s390x); a bot comments the tag on the PR. Release candidates and releases are pushed to `icr.io/kubecost/agent:<tag>`. All of them are also copied to Harbor.
