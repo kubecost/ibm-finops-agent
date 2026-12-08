@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -54,6 +55,10 @@ type Emitter struct {
 	nodeStatsMu                  sync.RWMutex
 	lastSuccessfulNodeCollection time.Time
 	lastNodeCollectionErr        error
+
+	// initialized is set once Init has succeeded. Until then Healthy() gives startup grace with no time limit,
+	// so HealthDetail() and an error log report an emitter that stays uninitialized.
+	initialized atomic.Bool
 }
 
 type EmitterConfig struct {
@@ -174,7 +179,7 @@ func NewEmitterConfigFromEnv() (EmitterConfig, error) {
 func NewEmitter(config EmitterConfig, stop chan struct{}) emitter.Emitter {
 	currentTime := time.Now().UTC()
 
-	return &Emitter{
+	ce := &Emitter{
 		config:           config,
 		Uploader:         NewCldyUploader(config.UploaderConfig, stop),
 		sampleCt:         initialSampleCt,
@@ -183,7 +188,52 @@ func NewEmitter(config EmitterConfig, stop chan struct{}) emitter.Emitter {
 		emissionInterval: config.EmissionInterval,
 		agentVersion:     version.Version,
 	}
+	go ce.logIfNeverInitialized(stop)
+	return ce
 }
+
+// initializationGracePeriod is how long the emitter may stay uninitialized before it is reported. It is the
+// same period after which Healthy() treats a stalled node stats collection as a failure.
+func initializationGracePeriod() time.Duration {
+	return time.Duration(MaxStaleUploadCycles) * UploadFrequencyDuration
+}
+
+// notInitializedDetail describes an emitter that has not been initialized within the grace period, or returns
+// an empty string.
+func (ce *Emitter) notInitializedDetail() string {
+	if ce.initialized.Load() {
+		return ""
+	}
+	since := time.Since(ce.startTime)
+	if since < initializationGracePeriod() {
+		return ""
+	}
+	return fmt.Sprintf("cloudability emitter has not been initialized %s after start: it needs the Kubernetes snapshot "+
+		"and node stats, so nothing is being uploaded. See the earlier warnings for what is failing to collect",
+		since.Round(time.Minute))
+}
+
+// logIfNeverInitialized logs once, at error level, if the emitter is still uninitialized when the grace period
+// ends. The liveness check is deliberately not failed for this: it is the Cloudability emitter alone that is
+// stuck, and restarting the pod would also interrupt the other emitters.
+func (ce *Emitter) logIfNeverInitialized(stop <-chan struct{}) {
+	select {
+	case <-time.After(initializationGracePeriod()):
+		if detail := ce.notInitializedDetail(); detail != "" {
+			log.Errorf("%s", detail)
+		}
+	case <-stop:
+	}
+}
+
+// HealthDetail reports an emitter that has not been initialized within the grace period. It does not affect
+// Healthy().
+func (ce *Emitter) HealthDetail() string {
+	return ce.notInitializedDetail()
+}
+
+// removeAll removes a path and everything under it. It is a variable so that a test can make removal fail.
+var removeAll = os.RemoveAll
 
 func createIfNotExists(path string) error {
 	_, err := os.Stat(path)
@@ -214,8 +264,8 @@ func (ce *Emitter) ID() emitter.EmitterID {
 //
 // Staleness is tracked from the snapshots the emitter receives, so this works on the
 // foreground collection path (node stats fetched at snapshot time). When node-stats
-// collection fails for every node, the snapshot itself fails upstream and Emit() is not
-// called, so lastSuccessfulNodeCollection stops advancing and the emitter eventually
+// collection fails for every node, the snapshot has no NodeStats and the exporter does not
+// call Emit(), so lastSuccessfulNodeCollection stops advancing and the emitter eventually
 // reports unhealthy.
 func (ce *Emitter) Healthy() bool {
 	ce.nodeStatsMu.RLock()
@@ -292,10 +342,33 @@ func nodeErrorDetails(nodeErrors []error) []errorDetail {
 	return details
 }
 
+// InitComponents returns the snapshot components Init reads: Kubernetes for the cluster ID and node stats for
+// the first stats sample. The emitter does not use cluster info or metrics, so a failure of either does not
+// stop uploads.
+func (ce *Emitter) InitComponents() []emitter.SnapshotComponent {
+	return []emitter.SnapshotComponent{emitter.ComponentKubernetes, emitter.ComponentNodeStats}
+}
+
+// EmitComponents returns the snapshot components Emit reads: node stats for the stats samples and Kubernetes
+// for the metadata. When node stats fail entirely, Emit is not called, so lastSuccessfulNodeCollection stops
+// advancing and Healthy reports the staleness as before.
+func (ce *Emitter) EmitComponents() []emitter.SnapshotComponent {
+	return []emitter.SnapshotComponent{emitter.ComponentKubernetes, emitter.ComponentNodeStats}
+}
+
+// Init prepares the emitter's scratch space and tells the uploader the cluster ID.
+//
+// The exporter calls Init again on the next interval when it returns an error, so a failed attempt must not
+// leave anything behind that the next one would duplicate.
 func (ce *Emitter) Init(cs *emitter.ClusterSnapshot) error {
 	log.Infof("Initializing Cloudability emitter.")
 
+	// every payload is named and addressed by the cluster ID, and the uploader does not send until it has one,
+	// so an empty ID is a failure to retry rather than something to carry on with
 	clusterID := getClusterID(cs.Kubernetes.Namespaces)
+	if clusterID == "" {
+		return fmt.Errorf("could not determine the cluster ID: no default namespace in the kubernetes snapshot")
+	}
 	ce.ClusterID = &clusterID
 	ce.Uploader.SetClusterID(clusterID)
 
@@ -312,13 +385,28 @@ func (ce *Emitter) Init(cs *emitter.ClusterSnapshot) error {
 		return err
 	}
 
-	ce.recordNodeStats(cs.NodeStats)
 	err = ce.writeStatsData(cs.NodeStats)
 	if err != nil {
+		// the retry creates a new sample directory, since the path carries a timestamp, so remove this one
+		// instead of leaving an orphan behind for every failed attempt
+		if rmErr := removeAll(ce.currentSamplePath); rmErr != nil {
+			log.Warnf("failed to remove the sample directory of a failed initialization: %v", rmErr)
+		}
 		return err
 	}
 
+	// Recorded only now that Init has succeeded. A failed attempt must not start the staleness clock that
+	// Healthy() uses, or an emitter that keeps failing to initialize would get the pod restarted, which is
+	// what leaving it uninitialized (see HealthDetail) is meant to avoid.
+	ce.recordNodeStats(cs.NodeStats)
+
+	// Init can succeed long after NewEmitter, when a component was unavailable at startup. Emission is paced
+	// from lastEmission, which advances one emission interval per emission, so left at its construction time
+	// it would make every exporter interval emit until it caught up.
+	ce.lastEmission = time.Now().UTC()
+
 	ce.sampleCt = 0
+	ce.initialized.Store(true)
 	return nil
 }
 
@@ -689,7 +777,10 @@ func (ce *Emitter) shouldDownsample() bool {
 	bufferedEmissionInterval := float32(ce.emissionInterval) * .9
 	emissionThreshold := ce.lastEmission.Add(time.Duration(bufferedEmissionInterval))
 
-	if time.Now().UTC().After(emissionThreshold) {
+	// reaching the threshold counts as elapsed. With a zero emission interval the threshold is lastEmission
+	// itself, which Init sets to the current time, so a strict comparison would downsample an Emit that
+	// follows within the clock's resolution.
+	if !time.Now().UTC().Before(emissionThreshold) {
 		ce.lastEmission = ce.lastEmission.Add(ce.emissionInterval)
 		return false
 	}

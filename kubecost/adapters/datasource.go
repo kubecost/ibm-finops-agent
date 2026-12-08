@@ -34,11 +34,16 @@ func NewOpenCostDataSourceAdapter(
 	}
 }
 
-// Update emits the internal opencost source structures with the latest snapshot data
+// Update emits the internal opencost source structures with the latest snapshot data. A component the
+// snapshot does not hold (nil) was not collected, so the data already held for it is kept.
 func (ocdsa *OpenCostDataSourceAdapter) Update(snapshot *emitter.ClusterSnapshot) {
-	ocdsa.infoAdapter.Update(snapshot.ClusterInfo)
-	ocdsa.mapAdapter.Update(snapshot.ClusterInfo)
-	ocdsa.clusterAdapter.Update(snapshot.Kubernetes)
+	if snapshot.Has(emitter.ComponentClusterInfo) {
+		ocdsa.infoAdapter.Update(snapshot.ClusterInfo)
+		ocdsa.mapAdapter.Update(snapshot.ClusterInfo)
+	}
+	if snapshot.Has(emitter.ComponentKubernetes) {
+		ocdsa.clusterAdapter.Update(snapshot.Kubernetes)
+	}
 	ocdsa.metricsAdapter.Update(snapshot.Metrics)
 }
 
