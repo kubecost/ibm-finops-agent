@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine AS build-env
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build-env
 
 RUN mkdir /app
 WORKDIR /app
@@ -24,7 +24,7 @@ RUN cd ./cmd/finops-agent && set -e ;\
 
 # Review vex/ibm-finops-agent.openvex.json when changing the base
 # Red Hat Hardened Image (distroless, ships CA certs + tzdata)
-FROM registry.access.redhat.com/hi/static:latest
+FROM registry.access.redhat.com/hi/static:latest@sha256:a40de62106cb9a119a7877dd1ebfa91ba7a3e6f1b300ee6cb299eaa48e348d3d
 # hi/static defaults to /tmp; keep / like the previous ubi9-micro base
 WORKDIR /
 
