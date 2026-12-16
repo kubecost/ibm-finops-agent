@@ -16,7 +16,21 @@
     ],
     "dependencyDashboardApproval": true,
     "packageRules": [
-      { "matchUpdateTypes": ["major", "minor", "patch"], "minimumReleaseAge": "7 days" }
+      { "matchUpdateTypes": ["major", "minor", "patch"], "minimumReleaseAge": "7 days" },
+      {
+        "description": "Update indirect golang.org/x modules, where Mend's Go CVE fixes usually land.",
+        "matchManagers": ["gomod"],
+        "matchDepTypes": ["indirect"],
+        "matchPackageNames": ["golang.org/x/**"],
+        "enabled": true
+      },
+      {
+        "description": "Skip pseudo-version (digest) bumps of indirect modules, such as x/exp and x/telemetry, which have no releases.",
+        "matchManagers": ["gomod"],
+        "matchDepTypes": ["indirect"],
+        "matchUpdateTypes": ["digest"],
+        "enabled": false
+      }
     ]
   }
 }
