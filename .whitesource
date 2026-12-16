@@ -1,6 +1,22 @@
 {
   "settingsInheritedFrom": "ibm-mend-config/mend-config@main",
-  "scanSettingsSAST": {
-        "enableScan": true
+  "scanSettingsSAST": { "enableScan": true },
+  "remediateSettings": {
+    "enableRenovate": true,
+    "workflowRules": { "enabled": true },
+    "fetchChangeLogs": "off",
+    "extends": [
+      "config:recommended",
+      "helpers:pinGitHubActionDigests",
+      "docker:pinDigests",
+      "group:allNonMajor",
+      "mergeConfidence:all-badges",
+      "abandonments:recommended",
+      "security:minimumReleaseAgeNpm"
+    ],
+    "dependencyDashboardApproval": true,
+    "packageRules": [
+      { "matchUpdateTypes": ["major", "minor", "patch"], "minimumReleaseAge": "7 days" }
+    ]
   }
 }
