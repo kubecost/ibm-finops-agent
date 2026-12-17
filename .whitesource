@@ -9,7 +9,6 @@
       "config:recommended",
       "helpers:pinGitHubActionDigests",
       "docker:pinDigests",
-      "group:allNonMajor",
       "mergeConfidence:all-badges",
       "abandonments:recommended",
       "security:minimumReleaseAgeNpm"
