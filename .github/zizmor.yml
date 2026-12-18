@@ -1,0 +1,30 @@
+# zizmor configuration. The workflow-lint job in pr.yaml runs `zizmor --offline --strict-collection .`
+# from the repository root, which picks up this file.
+#
+# Every ignore below names a whole file rather than a line, so edits elsewhere in that file can't
+# move an ignore off its target. Each one says why it is accepted. Remove an entry once its reason
+# no longer holds.
+rules:
+  artipacked:
+    ignore:
+      # These jobs push with the app token that actions/checkout persists in .git/config: the agent
+      # tag (release.yaml tag-agent, release-candidate.yaml), the release branch and tag in
+      # finops-agent-chart (release.yaml update-chart) and the update branch
+      # (go-security-update.yaml). None of them uploads an artifact.
+      - release.yaml
+      - release-candidate.yaml
+      - go-security-update.yaml
+
+  cache-poisoning:
+    ignore:
+      # build-and-test restores the Go module and build cache, then pushes the CI image to ghcr.io
+      # (pr-<sha>, pr-<number> and develop tags) that the e2e jobs pull. Release images are built by
+      # integration-ci-cd, not here. The stricter option is to drop the cache from this job.
+      - pr.yaml
+
+  dangerous-triggers:
+    ignore:
+      # workflow_run starts an automatic review once a pull request's other workflows have finished.
+      # The job reads the pull request through the API and runs the PR-Agent image; it never checks
+      # out or runs code from the pull request.
+      - pr-agent.yml

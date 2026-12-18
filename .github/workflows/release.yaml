@@ -36,6 +36,8 @@ concurrency:
 env:
   # The only difference between a real release and a dry run.
   PUSH_ARGS: ${{ inputs.dry_run && '--dry-run' || '' }}
+  # "true" on a dry run. Scripts read this instead of expanding inputs.dry_run into their text.
+  DRY_RUN: ${{ inputs.dry_run }}
 
   # The cross-repo contract. The two workflow filenames name files in repos
   # this one cannot see, so a rename there surfaces here only as a "did not
@@ -81,11 +83,15 @@ jobs:
           fetch-depth: 0
           token: ${{ steps.generate-app-token.outputs.token }}
 
+      # The input reaches the script through env and is checked against the RC tag format below
+      # before anything uses it.
       - name: Check cadence and resolve RC tag
         id: resolve-rc
+        env:
+          RC_TAG_INPUT: ${{ inputs.rc_tag }}
         run: |
           # Bi-weekly check: only run on alternate Tuesdays (4 days after anchor Friday)
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             ANCHOR=$(date -u -d "2026-11-20" +%s)
             NOW=$(date -u +%s)
             DAYS=$(( (NOW - ANCHOR) / 86400 ))
@@ -96,7 +102,7 @@ jobs:
             fi
           fi
 
-          RC_TAG="${{ inputs.rc_tag }}"
+          RC_TAG="$RC_TAG_INPUT"
           if [ -z "$RC_TAG" ]; then
             RC_TAG=$(git tag -l "v*-rc.*" | grep -E "^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$" | sort -V | tail -n 1)
             if [ -z "$RC_TAG" ]; then
@@ -286,7 +292,7 @@ jobs:
           PR_URL=$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url // empty')
           if [ -z "$PR_URL" ]; then
             PR_URL=$(gh pr create --base main --head "$BRANCH" --title "Release $TAG" \
-              --body "Automated by https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}")
+              --body "Automated by https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
           fi
           GH_TOKEN=$APPROVER_TOKEN gh pr review "$PR_URL" --approve
 
@@ -343,7 +349,7 @@ jobs:
             esac
           }
 
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "$DRY_RUN" = "true" ]; then
             TITLE="🔍 Dry Run — FinOps Agent Release $TAG (nothing was pushed)"
           else
             TITLE="FinOps Agent Release $TAG"
@@ -356,7 +362,7 @@ jobs:
           - $(mark "$TAG_RESULT") ibm-finops-agent tagged and image built
           - $(mark "$CHART_RESULT") finops-agent-chart published (its publish workflow opens the kubecost PR — merge it to finish the release)
 
-          [agent tag](https://github.com/${{ github.repository }}/releases/tag/$TAG) &middot;
+          [agent tag](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG) &middot;
           [chart release](https://github.com/$CHART_REPO/releases/tag/$TAG) &middot;
           [kubecost PR](https://github.com/kubecost/kubecost/pulls?q=finops-agent+subchart+$VERSION)
           EOF
@@ -372,7 +378,7 @@ jobs:
           The release stopped partway through. Delete whichever tags were pushed:
 
           \`\`\`bash
-          gh api -X DELETE repos/${{ github.repository }}/git/refs/tags/$TAG
+          gh api -X DELETE repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG
           gh api -X DELETE repos/$CHART_REPO/git/refs/tags/$TAG
           \`\`\`
           EOF

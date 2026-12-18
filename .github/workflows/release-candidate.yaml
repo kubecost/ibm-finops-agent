@@ -40,6 +40,8 @@ concurrency:
 env:
   INPUT_SHA: ${{ inputs.sha }}
   PUSH_ARGS: ${{ inputs.dry_run && '--dry-run' || '' }}
+  # "true" on a dry run. Scripts read this instead of expanding inputs.dry_run into their text.
+  DRY_RUN: ${{ inputs.dry_run }}
 
   # Same cross-repo contract as release.yaml.
   BUILD_REPO: kubecost/integration-ci-cd
@@ -73,11 +75,15 @@ jobs:
           fetch-depth: 0
           token: ${{ steps.generate-app-token.outputs.token }}
 
+      # The input reaches the script through env and is checked against the RC tag format below
+      # before anything uses it.
       - name: Check cadence and resolve RC tag
         id: resolve-tag
+        env:
+          RC_TAG_INPUT: ${{ inputs.rc_tag }}
         run: |
           # Bi-weekly check: only run on alternate Fridays when triggered on schedule
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             ANCHOR=$(date -u -d "2026-11-20" +%s)
             NOW=$(date -u +%s)
             DAYS=$(( (NOW - ANCHOR) / 86400 ))
@@ -88,7 +94,7 @@ jobs:
             fi
           fi
 
-          TAG="${{ inputs.rc_tag }}"
+          TAG="$RC_TAG_INPUT"
           if [ -z "$TAG" ]; then
             LATEST_RELEASE=$(git tag -l "v[0-9]*.[0-9]*.[0-9]*" | grep -E "^v[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | tail -n 1)
             if [ -z "$LATEST_RELEASE" ]; then
@@ -158,7 +164,7 @@ jobs:
           NAME="rc-$TAG"
           MARKER="<!-- soak-key: $NAME|pending -->"
           TITLE="[release-blocker] Soak $NAME: not finished"
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "$DRY_RUN" = "true" ]; then
             echo "Dry run: would open (or reuse) '$TITLE' in $BUILD_REPO"
             exit 0
           fi
@@ -180,7 +186,7 @@ jobs:
             "Anything else leaves it open: the tag push or image build failed, the soak didn't start, a" \
             "deploy failed, the start check never passed, the soak hasn't ended yet, or the summary is" \
             "INCOMPLETE or failed. A person then reads what happened and closes it by hand, saying why." "" \
-            "RC run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")"
+            "RC run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")"
           URL=$(gh issue create -R "$BUILD_REPO" --title "$TITLE" --label release-blocker --label soak-test \
             --body-file - <<< "$BODY")
           echo "✅ Opened $URL"
@@ -237,14 +243,14 @@ jobs:
         run: |
           if [ "$SOAK_STARTED" = "true" ]; then
             NEXT="The soak was started automatically in \`$BUILD_REPO\`."
-          elif [ "${{ inputs.dry_run }}" = "true" ]; then
+          elif [ "$DRY_RUN" = "true" ]; then
             NEXT="Dry run: the soak was not started."
           else
             NEXT="⚠️ The soak did not start. Start it manually for \`$TAG\`; its release-blocker issue blocks the release until the soak settles it or someone closes it by hand."
           fi
 
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          # Release candidate $TAG$([ "${{ inputs.dry_run }}" = "true" ] && echo " (dry run, nothing was pushed)")
+          # Release candidate $TAG$([ "$DRY_RUN" = "true" ] && echo " (dry run, nothing was pushed)")
 
           - Commit: \`$(git rev-parse HEAD)\`
           - Image built by \`$BUILD_WORKFLOW\` in \`$BUILD_REPO\`

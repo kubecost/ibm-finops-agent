@@ -29,18 +29,28 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
+      # The tag name and the input reach the script through env, and VERSION is checked before it is
+      # written to GITHUB_ENV or used as a release name.
       - name: Determine version
         id: version
+        env:
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
         run: |
-          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/* ]]; then
-            VERSION="${{ github.ref_name }}"
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="$GITHUB_REF_NAME"
             VERSION="${VERSION#v}"
-          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_version }}" ]]; then
-            VERSION="${{ inputs.release_version }}"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && -n "$RELEASE_VERSION_INPUT" ]]; then
+            VERSION="$RELEASE_VERSION_INPUT"
             VERSION="${VERSION#v}"
           else
             VERSION="dev"
+          fi
+          if [ "$VERSION" != "dev" ] && ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "❌ Version '$VERSION' is not X.Y.Z or X.Y.Z-<pre-release> (an optional leading v is allowed)"
+            exit 1
           fi
           echo "VERSION=${VERSION}" >> $GITHUB_ENV
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
@@ -108,14 +118,14 @@ jobs:
         run: |
           echo "## SBOM Generation Complete" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Version:** ${{ env.VERSION }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Event:** ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Version:** $VERSION" >> $GITHUB_STEP_SUMMARY
+          echo "**Event:** $GITHUB_EVENT_NAME" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Generated Files:" >> $GITHUB_STEP_SUMMARY
           echo "- \`ibm-finops-agent-source-sbom.spdx.json\`" >> $GITHUB_STEP_SUMMARY
           echo "- \`ibm-finops-agent-source-sbom.cyclonedx.json\`" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
             echo "✅ SBOM files attached to release" >> $GITHUB_STEP_SUMMARY
           else
             echo "✅ SBOM contents displayed in step summary above" >> $GITHUB_STEP_SUMMARY
