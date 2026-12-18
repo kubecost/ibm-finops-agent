@@ -160,7 +160,7 @@ func NewApptioClient(config ApptioConfig) ApptioClient {
 	if config.Retries <= 0 {
 		config.Retries = defaultRetries
 	}
-	netTransport := &http.Transport{
+	var netTransport http.RoundTripper = &http.Transport{
 		TLSHandshakeTimeout: config.Timeout,
 	}
 
@@ -177,14 +177,30 @@ func NewApptioClient(config ApptioConfig) ApptioClient {
 			ConnectHeader.Add(proxyAuthHeader, basicAuth)
 		}
 
-		netTransport = &http.Transport{
-			Proxy:               BuildProxyFunc(config),
+		proxyFunc := BuildProxyFunc(config)
+		viaProxy := &http.Transport{
+			Proxy:               proxyFunc,
 			ProxyConnectHeader:  ConnectHeader,
 			TLSHandshakeTimeout: config.Timeout,
 			TLSClientConfig: &tls.Config{
 				//nolint gas
 				InsecureSkipVerify: config.ProxyInsecure,
 			},
+		}
+		netTransport = viaProxy
+
+		if config.ProxyInsecure {
+			// The setting covers connections made through the proxy. A request that the proxy
+			// function sends direct (the presigned upload when UseProxyForGettingUploadURLOnly is
+			// set) goes through a transport that verifies certificates.
+			netTransport = &proxyDecisionTransport{
+				proxy:    proxyFunc,
+				viaProxy: viaProxy,
+				direct: &http.Transport{
+					TLSHandshakeTimeout: config.Timeout,
+					TLSClientConfig:     &tls.Config{},
+				},
+			}
 		}
 	}
 
@@ -256,6 +272,43 @@ func BuildProxyFunc(config ApptioConfig) func(*http.Request) (*url.URL, error) {
 		// proxy enabled for all requests
 		return config.ProxyURL, nil
 	}
+}
+
+// proxyDecisionTransport sends a request over viaProxy when the proxy function selects a proxy for
+// it, and over direct otherwise. It lets the two kinds of request have different TLS settings.
+type proxyDecisionTransport struct {
+	proxy    func(*http.Request) (*url.URL, error)
+	viaProxy *http.Transport
+	direct   *http.Transport
+}
+
+func (t *proxyDecisionTransport) transportFor(req *http.Request) (*http.Transport, error) {
+	proxyURL, err := t.proxy(req)
+	if err != nil {
+		return nil, err
+	}
+	if proxyURL == nil {
+		return t.direct, nil
+	}
+	return t.viaProxy, nil
+}
+
+func (t *proxyDecisionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	transport, err := t.transportFor(req)
+	if err != nil {
+		// RoundTrip owns the request body even when it fails.
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	return transport.RoundTrip(req)
+}
+
+// CloseIdleConnections lets http.Client.CloseIdleConnections reach both transports.
+func (t *proxyDecisionTransport) CloseIdleConnections() {
+	t.viaProxy.CloseIdleConnections()
+	t.direct.CloseIdleConnections()
 }
 
 func (s *ApptioServiceImpl) Upload(payload UploadPayload) error {
