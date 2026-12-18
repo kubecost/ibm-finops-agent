@@ -22,6 +22,7 @@ jobs:
           client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
           private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
           repositories: integration-ci-cd
+          permission-contents: write # gh api repos/kubecost/integration-ci-cd/dispatches (repository dispatch)
 
       # jq builds the payload, so the tag name is passed as data and never becomes part of the script.
       - name: Trigger repository dispatch

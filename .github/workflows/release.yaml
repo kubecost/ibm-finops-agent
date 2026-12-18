@@ -77,6 +77,10 @@ jobs:
           repositories: |
             ibm-finops-agent
             integration-ci-cd
+          # Each permission applies to both repositories above.
+          permission-contents: write # checkout and git push of the release tag (ibm-finops-agent)
+          permission-issues: read # gh issue list for release blockers (integration-ci-cd)
+          permission-actions: read # gh run list and gh run watch for the image build (integration-ci-cd)
 
       # Checkout repo and all tags first so git tag queries and commit checkout succeed
       - name: Checkout ibm-finops-agent
@@ -243,6 +247,9 @@ jobs:
           client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
           private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
           repositories: finops-agent-chart
+          permission-contents: write # checkout, and git push of the release branch and tag
+          permission-pull-requests: write # gh pr list, create, merge and view for the release PR
+          permission-actions: read # gh run list and gh run watch for the chart publish
 
       # main requires an approved PR, and a PR's author can't approve it.
       - name: Generate approver app token for finops-agent-chart
@@ -252,6 +259,7 @@ jobs:
           client-id: ${{ vars.KC_ACTIONS_APPROVER_BOT_APP_CLIENT_ID }}
           private-key: ${{ secrets.KC_ACTIONS_APPROVER_BOT_APP_PRIVATE_KEY }}
           repositories: finops-agent-chart
+          permission-pull-requests: write # gh pr review --approve on the release PR
 
       - name: Checkout finops-agent-chart
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

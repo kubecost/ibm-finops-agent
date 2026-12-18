@@ -69,6 +69,10 @@ jobs:
           repositories: |
             ibm-finops-agent
             integration-ci-cd
+          # Each permission applies to both repositories above.
+          permission-contents: write # checkout and git push of the RC tag (ibm-finops-agent)
+          permission-issues: write # gh label create, issue list and issue create for the soak's release-blocker issue (integration-ci-cd)
+          permission-actions: write # gh run list and watch for the image build, gh workflow run to start the soak (integration-ci-cd)
 
       # Checkout repo and tags first so git tag queries and ancestry checks succeed
       - name: Checkout ibm-finops-agent

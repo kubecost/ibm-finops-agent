@@ -53,6 +53,8 @@ jobs:
           client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
           private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
+          permission-contents: write # checkout, and git push of the update branch
+          permission-pull-requests: write # gh pr create, including its labels
 
       - name: Checkout develop
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
