@@ -2,7 +2,9 @@ package cldy
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	url "net/url"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -34,6 +37,9 @@ const stats = "stats"
 const scratchPath = "scratch"
 const uploadPath = "upload"
 const agentName = "ibm-finops-agent"
+
+// maxFileNameLen is the longest file name, in bytes, that the scratch file system accepts.
+const maxFileNameLen = 255
 
 type Emitter struct {
 	config            EmitterConfig
@@ -359,21 +365,62 @@ func (ce *Emitter) writeStatsData(statsData *emitter.NodeStatsSummary) error {
 	if statsData == nil {
 		return fmt.Errorf("stats data was nil")
 	}
+	var written int
+	var firstErr error
 	for _, val := range statsData.Stats {
 		data, err := json.Marshal(val)
-		if err != nil {
-			return err
+		if err == nil {
+			err = ce.writeStatsFile(stats, val.Node.NodeName, data)
 		}
-		err = ce.writeStatsFile(stats, val.Node.NodeName, data)
-		if err != nil {
-			return err
+		if err == nil {
+			err = ce.writeStatsFile(baseline, val.Node.NodeName, data)
 		}
-		err = ce.writeStatsFile(baseline, val.Node.NodeName, data)
 		if err != nil {
-			return err
+			// A node whose files cannot be written must not stop the other nodes from being written.
+			log.Warnf("Skipping stats for node %q: %v", statsFileNodeName(val.Node.NodeName), err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		written++
+	}
+	// A sample without any stats files is incomplete and must not be queued, so a failure of
+	// every node is still an error.
+	if written == 0 && firstErr != nil {
+		return fmt.Errorf("none of the %d node stats could be written: %w", len(statsData.Stats), firstErr)
 	}
 	return nil
+}
+
+// statsFileNodeName returns the node name as it appears in the names of the stats and baseline
+// files, <prefix>-summary-<node name>.json. The name is the one the kubelet reports in its
+// response, so it is not trusted to be usable as a file name:
+//   - a name that is already usable is returned unchanged;
+//   - a path separator or a control character is replaced with an underscore;
+//   - a name that does not fit in a file name is cut and given a suffix derived from the whole
+//     name, so the result is the same on every emission and different long names stay apart.
+func statsFileNodeName(nodeName string) string {
+	name := []byte(nodeName)
+	for i, c := range name {
+		if c == '/' || c == '\\' || c < 0x20 || c == 0x7f {
+			name[i] = '_'
+		}
+	}
+
+	// baseline is the longer of the two prefixes, so a name that fits for it fits for both files
+	maxLen := maxFileNameLen - len(fmt.Sprintf(statsFileTemplate, baseline, ""))
+	if len(name) <= maxLen {
+		return string(name)
+	}
+	sum := sha256.Sum256([]byte(nodeName))
+	suffix := "-" + hex.EncodeToString(sum[:8])
+	cut := maxLen - len(suffix)
+	// do not leave half of a multi-byte character at the cut
+	for cut > 0 && !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return string(name[:cut]) + suffix
 }
 
 func (ce *Emitter) writeStatsFile(outputPrefix string, nodeName string, data []byte) (rerr error) {
@@ -393,7 +440,7 @@ func (ce *Emitter) writeStatsFile(outputPrefix string, nodeName string, data []b
 		}
 		fileName = ce.nextSamplePath
 	}
-	fileName = fileName + fmt.Sprintf(statsFileTemplate, outputPrefix, nodeName)
+	fileName = fileName + fmt.Sprintf(statsFileTemplate, outputPrefix, statsFileNodeName(nodeName))
 	log.Debugf("Writing stats file %s (%d bytes)", fileName, len(data))
 	file, err := os.Create(fileName)
 	if err != nil {
