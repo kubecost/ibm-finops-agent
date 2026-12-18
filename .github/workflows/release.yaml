@@ -30,7 +30,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  INPUT_SHA: ${{ inputs.sha }}
   DRY_RUN: ${{ inputs.dry_run }}
   # The only difference between a real release and a dry run.
   PUSH_ARGS: ${{ inputs.dry_run && '--dry-run' || '' }}
@@ -81,10 +80,6 @@ jobs:
       - name: Resolve version and commit
         id: resolve
         run: |
-          if [ -n "$INPUT_SHA" ] && ! [[ "$INPUT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "❌ sha must be a full 40 char lowercase commit sha, got '$INPUT_SHA'"
-            exit 1
-          fi
           git fetch origin develop
           if ! git merge-base --is-ancestor HEAD origin/develop; then
             echo "❌ $(git rev-parse HEAD) is not on develop"
