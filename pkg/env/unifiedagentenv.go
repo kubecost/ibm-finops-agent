@@ -129,9 +129,9 @@ func IsNodeStatsBackgroundCollectionEnabled() bool {
 }
 
 // GetNodeStatsLocalProxy returns the fully qualified local proxy endpoint for the node stats client IFF the proxyAPI
-// is selected.
+// is selected. CLOUDABILITY_LOCAL_PROXY wins over the deprecated LOCAL_PROXY.
 func GetNodeStatsLocalProxy() string {
-	return getValueWithPotentialPrefixOrDefault(NodeStatsLocalProxyEnvVar, CloudabilityPrefix, "", cast.ToString)
+	return getValuePreferringPrefix(NodeStatsLocalProxyEnvVar, CloudabilityPrefix, "", cast.ToString)
 }
 
 // GetNodeStatsConcurrentPollers returns the number of concurrent requests to make to the node stats endpoints
@@ -139,19 +139,20 @@ func GetNodeStatsConcurrentPollers() int {
 	return getValueWithPotentialPrefixOrDefault(NodeStatsConcurrentPollersEnvVar, CloudabilityPrefix, 10, cast.ToInt)
 }
 
-// IsNodeStatsInsecure returns true if the node stats client should skip TLS verification
+// IsNodeStatsInsecure returns true if the node stats client should skip TLS verification.
+// CLOUDABILITY_INSECURE wins over the deprecated INSECURE.
 func IsNodeStatsInsecure() bool {
-	return getValueWithPotentialPrefixOrDefault(NodeStatsInsecureEnvVar, CloudabilityPrefix, false, cast.ToBool)
+	return getValuePreferringPrefix(NodeStatsInsecureEnvVar, CloudabilityPrefix, false, cast.ToBool)
 }
 
-// GetNodeStatsCertFile returns the path of the cert file
+// GetNodeStatsCertFile returns the path of the cert file. CLOUDABILITY_CERT_FILE wins over the deprecated CERT_FILE.
 func GetNodeStatsCertFile() string {
-	return getValueWithPotentialPrefixOrDefault(NodeStatsCertFileEnvVar, CloudabilityPrefix, "", cast.ToString)
+	return getValuePreferringPrefix(NodeStatsCertFileEnvVar, CloudabilityPrefix, "", cast.ToString)
 }
 
-// GetNodeStatsKeyFile returns the path of the key file
+// GetNodeStatsKeyFile returns the path of the key file. CLOUDABILITY_KEY_FILE wins over the deprecated KEY_FILE.
 func GetNodeStatsKeyFile() string {
-	return getValueWithPotentialPrefixOrDefault(NodeStatsKeyFileEnvVar, CloudabilityPrefix, "", cast.ToString)
+	return getValuePreferringPrefix(NodeStatsKeyFileEnvVar, CloudabilityPrefix, "", cast.ToString)
 }
 
 // GetNodeStatsClusterIDName returns the id/name of the cluster. It tries to read CLUSTER_ID first, then CLUSTER_NAME
