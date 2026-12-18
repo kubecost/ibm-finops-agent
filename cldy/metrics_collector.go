@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/ibm/finops-agent/pkg/util"
 	"github.com/ibm/finops-agent/pkg/version"
 	"github.com/opencost/opencost/core/pkg/log"
 )
@@ -173,7 +174,8 @@ func (s *MetricsCollectorServiceImpl) testUpload() error {
 	presignedURL += "testUpload"
 	request, err := http.NewRequest(http.MethodPut, presignedURL, new(bytes.Buffer))
 	if err != nil {
-		return err
+		// a parse error prints the whole presigned URL, query included
+		return util.RedactURLError(err)
 	}
 	request.Header.Set(contentTypeHeader, "multipart/form-data")
 	request.Header.Set(contentMD5, testUpload.UploadHash)
@@ -246,7 +248,8 @@ func uploadPayloadToPresignedURL(client ClientService, payload UploadPayload, up
 	request, err := http.NewRequest(http.MethodPut, uploadURL, fileToUpload)
 	if err != nil {
 		_ = fileToUpload.Close()
-		return err
+		// a parse error prints the whole presigned URL, query included
+		return util.RedactURLError(err)
 	}
 	// doWithRetry re-issues this request and the transport closes the *os.File after each attempt,
 	// so GetBody reopens the file by path. ContentLength is measured once: a tar is never rewritten

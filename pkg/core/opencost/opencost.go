@@ -12,6 +12,7 @@ import (
 
 	"github.com/ibm/finops-agent/pkg/cluster"
 	"github.com/ibm/finops-agent/pkg/nodes"
+	"github.com/ibm/finops-agent/pkg/util"
 	"github.com/julienschmidt/httprouter"
 	"k8s.io/client-go/kubernetes"
 
@@ -54,7 +55,8 @@ func NewOpenCostDataSource(
 
 	err = cloudProvider.DownloadPricingData()
 	if err != nil {
-		log.Warnf("Failed to download public pricing data. Falling back to defaults: %s", err)
+		// The request error prints its URL, which carries the API key in its query on GCP.
+		log.Warnf("Failed to download public pricing data. Falling back to defaults: %s", util.RedactURLError(err))
 	}
 
 	configWatchers := watcher.NewConfigMapWatchers(kubeClientset, conf.AgentNamespace)
@@ -114,7 +116,8 @@ func NewOpenCostDataSource(
 				} else {
 					store, err = storage.NewBucketStorage(bucketConfig)
 					if err != nil {
-						log.Errorf("Failed to create bucket storage, please check your configuration and bucket security settings: %s", err)
+						// A storage client error prints the request URL, and an Azure SAS token sits in its query.
+						log.Errorf("Failed to create bucket storage, please check your configuration and bucket security settings: %s", util.RedactURLError(err))
 					}
 				}
 			}

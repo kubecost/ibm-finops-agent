@@ -8,6 +8,7 @@ import (
 
 	"github.com/ibm/finops-agent/kubecost/adapters"
 	"github.com/ibm/finops-agent/pkg/emitter"
+	"github.com/ibm/finops-agent/pkg/util"
 	"github.com/ibm/finops-agent/pkg/version"
 	"github.com/opencost/opencost/core/pkg/diagnostics"
 	diagexporter "github.com/opencost/opencost/core/pkg/diagnostics/exporter"
@@ -69,6 +70,8 @@ func (ke *KubecostEmitter) Init(snapshot *emitter.ClusterSnapshot) error {
 
 	bucketStore, err := storage.NewBucketStorage(bucketConfig)
 	if err != nil {
+		// A storage client error prints the request URL, and an Azure SAS token sits in its query.
+		err = util.RedactURLError(err)
 		log.Errorf("Failed to create export bucket storage, please check your configuration and bucket security settings: %s", err)
 		return fmt.Errorf("failed to create bucket storage: %w", err)
 	}

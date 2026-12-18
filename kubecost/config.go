@@ -10,6 +10,7 @@ import (
 	kcenv "github.com/ibm/finops-agent/kubecost/env"
 	"github.com/ibm/finops-agent/kubecost/errors"
 	"github.com/ibm/finops-agent/pkg/emitter"
+	"github.com/ibm/finops-agent/pkg/util"
 	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost/exporter"
@@ -142,6 +143,9 @@ func ValidateConfig(config *EmitterConfig) error {
 	// Create the bucket storage from the configuration
 	bucketStore, err := storage.NewBucketStorage(bucketConfig)
 	if err != nil {
+		// A storage client error prints the request URL, and an Azure SAS token sits in its query.
+		// The same goes for the write, read and delete checks below.
+		err = util.RedactURLError(err)
 		log.Errorf("Failed to create bucket storage. Please ensure that the yaml configuration file is formatted correctly: %s", err)
 		return errors.BucketStorageCreationErr(err)
 	}
@@ -151,6 +155,7 @@ func ValidateConfig(config *EmitterConfig) error {
 	testPath := path.Join(config.ClusterName, "write-test", "test.txt")
 	err = bucketStore.Write(testPath, []byte(testData))
 	if err != nil {
+		err = util.RedactURLError(err)
 		logPermissionsError("write", err)
 		return errors.BucketWriteErr(err)
 	}
@@ -158,6 +163,7 @@ func ValidateConfig(config *EmitterConfig) error {
 	// Load the test data back to ensure that it was written correctly, and that we have read permissions
 	data, err := bucketStore.Read(testPath)
 	if err != nil || string(data) == "" {
+		err = util.RedactURLError(err)
 		logPermissionsError("read", err)
 		return errors.BucketReadErr(err)
 	}
@@ -165,6 +171,7 @@ func ValidateConfig(config *EmitterConfig) error {
 	// Delete the test data -- this is necessary due to automated cleanup of bucket storage for the metric collector api.
 	err = bucketStore.Remove(testPath)
 	if err != nil {
+		err = util.RedactURLError(err)
 		logPermissionsError("delete", err)
 		return errors.BucketDeleteErr(err)
 	}
