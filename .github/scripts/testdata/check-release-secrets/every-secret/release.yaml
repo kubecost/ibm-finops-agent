@@ -1,0 +1,27 @@
+# Fails: these jobs can read both keys without naming them. The last job only uses shell array
+# syntax, which is not an expression, so it passes.
+name: Fixture every secret
+on: workflow_dispatch
+permissions: {}
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$ALL" | wc -c
+        env:
+          ALL: ${{ toJSON(secrets) }}
+  computed:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$ONE" | wc -c
+        env:
+          ONE: ${{ secrets[format('KC_ACTIONS_{0}_BOT_APP_PRIVATE_KEY', 'APPROVER')] }}
+  caller:
+    uses: ./.github/workflows/reusable.yaml
+    secrets: inherit
+  shell-only:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          secrets=(a b)
+          echo "${secrets[0]} ${secrets[@]}"

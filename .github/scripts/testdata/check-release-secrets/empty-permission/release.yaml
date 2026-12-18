@@ -1,0 +1,28 @@
+# Fails: the action ignores an empty permission-* value, and an expression cannot be checked
+# statically, so neither limits the token.
+name: Fixture empty permission
+on: workflow_dispatch
+permissions: {}
+jobs:
+  empty:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Generate app token with an empty permission
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
+          repositories: ibm-finops-agent
+          permission-contents: ""
+  expression:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Generate app token with a computed permission
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
+          repositories: ibm-finops-agent
+          permission-contents: ${{ vars.CONTENTS_LEVEL }}

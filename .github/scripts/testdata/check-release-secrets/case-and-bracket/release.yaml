@@ -1,0 +1,26 @@
+# Fails: GitHub reads secret names case-insensitively and accepts bracket syntax, so neither hides
+# the key from the check. The token step is also from a fork of the action.
+name: Fixture case and bracket
+on: workflow_dispatch
+permissions: {}
+jobs:
+  lower:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$KEY" | wc -c
+        env:
+          KEY: ${{ secrets.kc_actions_bot_app_private_key }}
+  bracket:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$KEY" | wc -c
+        env:
+          KEY: ${{ secrets['KC_ACTIONS_APPROVER_BOT_APP_PRIVATE_KEY'] }}
+  fork:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: example-org/create-github-app-token@0000000000000000000000000000000000000000 # fork
+        with:
+          client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}

@@ -1,0 +1,12 @@
+# Fails: a workflow-level env reaches every job in the file, including jobs that declare no environment.
+name: Fixture workflow-level env
+on: workflow_dispatch
+permissions: {}
+env:
+  KEY: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - run: echo "$KEY" | wc -c

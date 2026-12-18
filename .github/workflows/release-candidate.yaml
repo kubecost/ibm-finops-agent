@@ -56,6 +56,9 @@ jobs:
   tag-release-candidate:
     name: Tag release candidate and build image
     runs-on: ubuntu-latest
+    # Reads the bot app key, so the job runs only once the `release` environment's rules allow it.
+    # check-release-secrets.sh requires this for every job that reads a release key.
+    environment: release
     steps:
       - name: Generate app token to tag ibm-finops-agent and watch the build
         id: generate-app-token
@@ -66,6 +69,10 @@ jobs:
           repositories: |
             ibm-finops-agent
             integration-ci-cd
+          # Each permission applies to both repositories above.
+          permission-contents: write # checkout and git push of the RC tag (ibm-finops-agent)
+          permission-issues: write # gh label create, issue list and issue create for the soak's release-blocker issue (integration-ci-cd)
+          permission-actions: write # gh run list and watch for the image build, gh workflow run to start the soak (integration-ci-cd)
 
       # Checkout repo and tags first so git tag queries and ancestry checks succeed
       - name: Checkout ibm-finops-agent
