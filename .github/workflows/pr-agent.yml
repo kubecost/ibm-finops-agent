@@ -279,9 +279,10 @@ jobs:
 
       # Run the container like a Docker action: mount the workspace and runner temp at their host
       # paths so GITHUB_EVENT_PATH, GITHUB_OUTPUT, and GITHUB_STEP_SUMMARY resolve unchanged, and
-      # forward the step environment by name (values never appear on the docker command line).
-      # To pin by digest instead of tag, use public.ecr.aws/u8u5i0e2/kc-pr-agent@sha256:<digest>
-      # (see SECURITY.md).
+      # forward an allowlist of the step environment by name (values never appear on the docker
+      # command line). The rest of the runner environment, including its ACTIONS_* variables, stays
+      # on the host. To pin by digest instead of tag, use
+      # public.ecr.aws/u8u5i0e2/kc-pr-agent@sha256:<digest> (see SECURITY.md).
       - name: PR Agent action step
         id: pragent
         if: steps.head.outputs.run == 'true'
@@ -291,16 +292,19 @@ jobs:
           import subprocess
           import sys
 
-          # Runner / host paths that must not be inherited into the container.
-          skip = {
-              "PATH", "HOME", "PWD", "OLDPWD", "SHLVL", "_", "HOSTNAME", "LD_LIBRARY_PATH", "PKG_CONFIG_PATH",
-              "pythonLocation", "PR_AGENT_IMAGE",
-          }
+          # Names forwarded to the container; nothing else in the environment is. GITHUB_* covers
+          # GITHUB_TOKEN and the event, output and summary files; AWS_* the session credentials from
+          # the AWS step; CONFIG__*, OTEL__* and PR_DESCRIPTION__* the settings in this step's env.
+          # When the step's env gains a name that no prefix covers, add the prefix here.
+          prefixes = ("GITHUB_", "AWS_", "CONFIG__", "OTEL__", "PR_DESCRIPTION__")
+          # Runner file commands that change later steps. The image is given the event, output and
+          # summary files (named in the comment above this step), not these.
+          withheld = {"GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE"}
           workspace = os.environ["GITHUB_WORKSPACE"]
           temp = os.environ["RUNNER_TEMP"]
           cmd = ["docker", "run", "--rm", "--workdir", workspace, "-v", f"{workspace}:{workspace}", "-v", f"{temp}:{temp}"]
           for name in sorted(os.environ):
-              if name not in skip and not (name.startswith("Python") and name.endswith("_ROOT_DIR")):
+              if name.startswith(prefixes) and name not in withheld:
                   cmd += ["-e", name]
           cmd.append(os.environ["PR_AGENT_IMAGE"])
           sys.exit(subprocess.call(cmd))
