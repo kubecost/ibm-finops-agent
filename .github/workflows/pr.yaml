@@ -33,6 +33,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: ./ibm-finops-agent
 
       # Saves us from having to redownload all modules
@@ -145,6 +146,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: ./ibm-finops-agent
 
       - name: Log in to GitHub Container Registry
@@ -155,7 +157,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pull Docker image
-        run: docker pull ${{ needs.build-and-test.outputs.image-tag }}
+        env:
+          IMAGE: ${{ needs.build-and-test.outputs.image-tag }}
+        run: docker pull "$IMAGE"
 
       - name: Install Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -164,10 +168,13 @@ jobs:
 
       - name: E2E testing for ${{ matrix.k8s-version }}
         working-directory: ./ibm-finops-agent
+        env:
+          KUBERNETES_VERSION: ${{ matrix.k8s-version }}
+          IMAGE: ${{ needs.build-and-test.outputs.image-tag }}
         run: |
           helm repo add ibm-finops https://kubecost.github.io/finops-agent-chart
           helm repo add localstack https://helm.localstack.cloud
-          KUBERNETES_VERSION=${{ matrix.k8s-version }} IMAGE=${{ needs.build-and-test.outputs.image-tag }} TEMP_DIR=$(mktemp -d) e2e/e2e.sh
+          TEMP_DIR=$(mktemp -d) e2e/e2e.sh
 
   # Go/Ginkgo replacement for e2e-test (see e2e/harness). Runs next to the shell
   # suite until it reaches parity. It is not added it to the
@@ -202,6 +209,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: ./ibm-finops-agent
 
       - name: Go Mod cache
