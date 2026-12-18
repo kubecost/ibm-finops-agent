@@ -160,7 +160,7 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: 3.22.2
+          version: 4.3.3
 
       - name: E2E testing for ${{ matrix.k8s-version }}
         working-directory: ./ibm-finops-agent
@@ -231,7 +231,7 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: 3.22.2
+          version: 4.3.3
 
       - name: E2E (new suite) for ${{ matrix.k8s-version }}
         working-directory: ./ibm-finops-agent
