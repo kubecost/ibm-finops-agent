@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws/session"          //nolint:staticcheck // AWS SDK v1 deprecation - will be addressed separately
 	"github.com/aws/aws-sdk-go/service/s3"           //nolint:staticcheck // AWS SDK v1 deprecation - will be addressed separately
 	"github.com/aws/aws-sdk-go/service/s3/s3manager" //nolint:staticcheck // AWS SDK v1 deprecation - will be addressed separately
+	"github.com/ibm/finops-agent/pkg/util"
 	"github.com/opencost/opencost/core/pkg/log"
 )
 
@@ -361,7 +362,8 @@ func (s *ApptioServiceImpl) testUpload() error {
 
 	request, err := http.NewRequest(http.MethodPost, presignedURL, new(bytes.Buffer))
 	if err != nil {
-		return err
+		// a parse error prints the whole presigned URL, query included
+		return util.RedactURLError(err)
 	}
 	request.Header.Set(contentTypeHeader, "multipart/form-data")
 	request.Header.Set(contentMD5, testUpload.UploadHash)
@@ -392,7 +394,8 @@ func (p uploadProbe) run() error {
 	for i := 1; i <= testUploadAttempts; i++ {
 		resp, err := p.client.Do(p.request)
 		if err != nil {
-			log.Warnf(p.requestErrFormat, err.Error())
+			// the request URL is a presigned one, and the error prints it with its query
+			log.Warnf(p.requestErrFormat, util.RedactURLError(err))
 		}
 		if resp != nil {
 			statusCode, status := resp.StatusCode, resp.Status
@@ -537,7 +540,8 @@ func (ac ApptioClient) doWithRetry(req *http.Request, requestDescription string)
 			return resp, nil
 		}
 		if err != nil {
-			log.Warnf("HTTPS request failed with error: %s", err.Error())
+			// the error prints the request URL, and a presigned one carries credentials in its query
+			log.Warnf("HTTPS request failed with error: %s", util.RedactURLError(err))
 		}
 		if resp != nil {
 			if msg := failureMessage(resp); msg != "" {
