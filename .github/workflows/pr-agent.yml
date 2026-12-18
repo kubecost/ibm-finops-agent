@@ -90,6 +90,8 @@ jobs:
     # - A workflow_run completion queues behind that run instead of cancelling it, so another
     #   workflow finishing cannot interrupt an active review.
     # - The next candidate evaluates head SHA and commit status only after it acquires this group.
+    #   record_review writes that status after this job ends, so a candidate that starts at once can
+    #   read the status a few seconds before it exists and review the same head again.
     # Manual slash-command runs use a unique group (run_id) so they never cancel each other.
     concurrency:
       group: >-
@@ -100,15 +102,20 @@ jobs:
     outputs:
       agent-version: ${{ steps.pragent.outputs.agent-version }}
       reason: ${{ steps.preflight.outputs.reason }}
+      # Read by record_review, which writes the commit status because this job's token cannot.
+      agent-outcome: ${{ steps.pragent.outcome }}
+      head-sha: ${{ steps.preflight.outputs.sha }}
+      review-status: ${{ steps.preflight.outputs.status }}
     # GITHUB_TOKEN needs to read the PR and post comments. id-token is required for AWS OIDC.
-    # statuses: write records a successful automatic review on the head commit (used for deduping).
+    # statuses: read lets the preflight step see the status that record_review writes (used for
+    # deduping). This job has no statuses: write, so the container's token cannot set commit statuses.
     permissions:
       actions: read
       contents: read
       id-token: write
       issues: write
       pull-requests: write
-      statuses: write
+      statuses: read
     steps:
       - name: Check latest head, workflow completion, and previous review
         id: preflight
@@ -364,14 +371,27 @@ jobs:
           # AUTO_IMPROVE → /improve (inline code suggestions on the PR).
           GITHUB_ACTION_CONFIG.AUTO_IMPROVE: true
 
-      # Record success only after the agent exits cleanly so a failed review can be retried by
-      # re-running this job (the status is what preflight uses to skip duplicate automatic runs).
+  # Record success only after the agent exits cleanly so a failed review can be retried by re-running
+  # pr_agent_job (the status is what preflight uses to skip duplicate automatic runs). This job holds
+  # statuses: write so that pr_agent_job, which runs the container, does not. It runs under the same
+  # condition the step had there: an automatic run whose agent step succeeded.
+  record_review:
+    name: Record completed automatic review
+    needs: pr_agent_job
+    if: >-
+      github.event_name != 'issue_comment' && needs.pr_agent_job.result == 'success' &&
+      needs.pr_agent_job.outputs.agent-outcome == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Writes one commit status. It checks out nothing and runs no container.
+    permissions:
+      statuses: write # createCommitStatus on the reviewed head commit
+    steps:
       - name: Record completed automatic review
-        if: github.event_name != 'issue_comment' && steps.pragent.outcome == 'success'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          HEAD_SHA: ${{ steps.preflight.outputs.sha }}
-          REVIEW_STATUS: ${{ steps.preflight.outputs.status }}
+          HEAD_SHA: ${{ needs.pr_agent_job.outputs.head-sha }}
+          REVIEW_STATUS: ${{ needs.pr_agent_job.outputs.review-status }}
         with:
           script: |
             const server = process.env.GITHUB_SERVER_URL;
