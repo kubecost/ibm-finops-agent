@@ -1,52 +1,20 @@
 name: Automated FinOps Agent Release
 
-# Pick a step:
-#   release-candidate  tag the next vX.Y.Z-rc.N on sha, build its image, start its 4-day soak
-#   release            promote the latest RC once nothing blocks it: tag vX.Y.Z on the RC's
-#                      commit, build, publish the chart (which opens the kubecost PR)
-#   urgent-release     release-candidate without the soak, then release at once, ignoring open
-#                      release-blocker issues. Needs a waiver, logged with who ran it.
-# The schedules run release-candidate every other Friday and release 4 days later.
-run-name: "${{ inputs.dry_run && 'DRY RUN ' || '' }}${{ inputs.step || github.event.schedule == '0 18 * * 5' && 'release-candidate' || 'release' }}"
+# Releases the next patch version (latest vX.Y.Z + 1) from develop. How to run it: AGENTS.md "Release".
+run-name: "${{ inputs.dry_run && 'DRY RUN ' || '' }}Release ${{ inputs.sha || 'develop' }}"
 
 on:
-  schedule:
-    # The job `if:`s below match these strings exactly: change both together.
-    # 10:00 AM PST (18:00 UTC) every Friday: release-candidate (a guard makes it every other Friday).
-    - cron: '0 18 * * 5'
-    # 1:00 PM PST (21:00 UTC) every Tuesday: release (a guard makes it every other Tuesday).
-    # The RC is cut Friday 18:00 UTC and soaks for 4 days from its day-0 start check (about
-    # Friday 18:30-19:00), so its end-of-soak summary lands Tuesday around 19:00. 21:00 leaves time
-    # for it; a soak that isn't done by then keeps its release-blocker issue open and blocks this run.
-    - cron: '0 21 * * 2'
   workflow_dispatch:
     inputs:
-      step:
-        description: "release: promote the latest soaked RC. release-candidate: cut and soak a new RC. urgent-release: both, skipping the soak"
-        required: true
-        default: release
-        type: choice
-        options:
-          - release
-          - release-candidate
-          - urgent-release
-      # Pinning the sha is what lets the final release be cut from the exact
-      # code that soaked. Empty means the current develop HEAD.
       sha:
-        description: "release-candidate and urgent-release: full commit SHA to tag (default: develop HEAD)"
-        required: false
-        default: ""
-        type: string
-      waiver:
-        description: "urgent-release only: why the soak is skipped (logged with your username)"
+        description: "Full commit SHA on develop to release (default: develop HEAD)"
         required: false
         default: ""
         type: string
       # Every irreversible action here is a `git push`, so a dry run passes
       # --dry-run to each one: git still contacts the remote and validates auth
       # and the ref update, but nothing lands. Steps that need a push to have
-      # actually landed are skipped with `if: !inputs.dry_run`. Not exercised:
-      # the image build, the soak, the chart PR merge and tag, and the chart publish.
+      # actually landed are skipped with `if: !inputs.dry_run`.
       dry_run:
         description: "Dry run (validate and edit locally, push nothing)"
         required: false
@@ -62,10 +30,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Inputs are empty on scheduled runs.
-  STEP: ${{ inputs.step }}
   INPUT_SHA: ${{ inputs.sha }}
-  WAIVER: ${{ inputs.waiver }}
   DRY_RUN: ${{ inputs.dry_run }}
   # The only difference between a real release and a dry run.
   PUSH_ARGS: ${{ inputs.dry_run && '--dry-run' || '' }}
@@ -75,7 +40,6 @@ env:
   # start" timeout — keep them visible in one place.
   BUILD_REPO: kubecost/integration-ci-cd
   BUILD_WORKFLOW: finops-agent-build-release.yaml
-  SOAK_WORKFLOW: finops-agent-soak.yaml
   CHART_REPO: kubecost/finops-agent-chart
   CHART_WORKFLOW: publish-chart.yaml
 
@@ -86,15 +50,14 @@ env:
   GIT_COMMITTER_EMAIL: kc-actions-bot[bot]@users.noreply.github.com
 
 jobs:
-  # Never touches finops-agent-chart, so no chart is published and no kubecost PR is opened.
-  release-candidate:
-    name: Tag release candidate and build image
-    if: github.event.schedule == '0 18 * * 5' || inputs.step == 'release-candidate' || inputs.step == 'urgent-release'
+  tag-agent:
+    name: Validate and tag ibm-finops-agent
     runs-on: ubuntu-latest
     outputs:
-      skip: ${{ steps.resolve-tag.outputs.skip }}
-      tag: ${{ steps.resolve-tag.outputs.tag }}
-      sha: ${{ steps.on-develop.outputs.sha }}
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      branch: ${{ steps.resolve.outputs.branch }}
+      commit_sha: ${{ steps.resolve.outputs.commit_sha }}
     steps:
       - name: Generate app token to tag ibm-finops-agent and watch the build
         id: generate-app-token
@@ -106,7 +69,8 @@ jobs:
             ibm-finops-agent
             integration-ci-cd
 
-      # Checkout repo and tags first so git tag queries and ancestry checks succeed
+      # The tag lands on whatever is checked out. Full history and tags are
+      # needed for the version and the develop ancestry check.
       - name: Checkout ibm-finops-agent
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,323 +78,54 @@ jobs:
           fetch-depth: 0
           token: ${{ steps.generate-app-token.outputs.token }}
 
-      - name: Check cadence and resolve RC tag
-        id: resolve-tag
+      - name: Resolve version and commit
+        id: resolve
         run: |
-          # Bi-weekly check: only run on alternate Fridays when triggered on schedule
-          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
-            ANCHOR=$(date -u -d "2026-11-20" +%s)
-            NOW=$(date -u +%s)
-            DAYS=$(( (NOW - ANCHOR) / 86400 ))
-            if [ $(( DAYS % 14 )) -ne 0 ]; then
-              echo "⏭️ Off-week Friday (days since anchor: $DAYS); skipping automated RC cut."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-
-          if [ "$STEP" = "urgent-release" ] && [ -z "$WAIVER" ]; then
-            echo "❌ urgent-release skips the soak, so it needs a waiver: set 'waiver' to why"
-            exit 1
-          fi
           if [ -n "$INPUT_SHA" ] && ! [[ "$INPUT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "❌ sha must be a full 40 char lowercase commit sha, got '$INPUT_SHA'"
             exit 1
           fi
-
-          # Next version: latest release + 1 patch. Next RC: highest rc.N cut for it + 1.
-          # v1.0.35 released, no RC yet -> v1.0.36-rc.1; v1.0.36-rc.1 cut -> v1.0.36-rc.2
-          LATEST_RELEASE=$(git tag -l "v*" | grep -E "^v[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | tail -n 1)
-          if [ -z "$LATEST_RELEASE" ]; then
-            echo "❌ Could not determine latest release tag"
-            exit 1
-          fi
-          IFS=. read -r MAJOR MINOR PATCH <<< "${LATEST_RELEASE#v}"
-          NEXT="v${MAJOR}.${MINOR}.$(( PATCH + 1 ))"
-          LAST_RC=$(git tag -l "$NEXT-rc.*" | grep -E "^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$" | sort -V | tail -n 1)
-          LAST_N="${LAST_RC##*-rc.}"
-          TAG="$NEXT-rc.$(( ${LAST_N:-0} + 1 ))"
-          echo "🤖 Next RC tag: $TAG (latest release $LATEST_RELEASE, latest RC for $NEXT: ${LAST_RC:-none})"
-
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-
-      # Soaking code that can't be released from develop is wasted effort.
-      - name: Check commit is on develop
-        id: on-develop
-        if: steps.resolve-tag.outputs.skip != 'true'
-        run: |
           git fetch origin develop
           if ! git merge-base --is-ancestor HEAD origin/develop; then
             echo "❌ $(git rev-parse HEAD) is not on develop"
             exit 1
           fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "✅ Tagging $(git rev-parse HEAD)"
 
-      - name: Check tag doesn't exist
-        if: steps.resolve-tag.outputs.skip != 'true'
-        run: |
-          if git ls-remote --exit-code --tags origin "$TAG" >/dev/null 2>&1; then
-            echo "❌ Tag $TAG already exists"
+          # v1.0.35 -> v1.0.36. RC tags (vX.Y.Z-rc.N) are ignored.
+          LATEST=$(git tag -l "v*" | grep -E "^v[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | tail -n 1)
+          if [ -z "$LATEST" ]; then
+            echo "❌ Could not determine latest release tag"
             exit 1
           fi
-          echo "✅ Tag $TAG is available"
-
-      # Fail closed: before the tag exists, open the soak's release-blocker issue in $BUILD_REPO.
-      # The release step blocks on any open release-blocker issue. The soak workflow
-      # (finops-agent-soak.yaml) closes this one only when its soak ends GO, when it ends NO-GO and
-      # its own NO-GO issue is open (that issue blocks instead), or when a later RC's soak replaces
-      # it. Every other outcome leaves it open for a person to close: a failed tag push or build, a
-      # soak that never started, INCOMPLETE, or a failed summary. If the issue can't be opened,
-      # stop here, before tagging, rather than cut an RC with no gate. Same marker and labels as
-      # the soak workflow; re-running finds the open issue instead of adding one.
-      - name: Open the soak's release-blocker issue
-        if: steps.resolve-tag.outputs.skip != 'true' && inputs.step != 'urgent-release'
-        env:
-          GH_TOKEN: ${{ steps.generate-app-token.outputs.token }}
-        run: |
-          set -euo pipefail
-          NAME="rc-$TAG"
-          MARKER="<!-- soak-key: $NAME|pending -->"
-          TITLE="[release-blocker] Soak $NAME: not finished"
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "Dry run: would open (or reuse) '$TITLE' in $BUILD_REPO"
-            exit 0
+          # Also stops a rerun after a partial failure from releasing the same commit as the next version.
+          if [ "$(git rev-list -n 1 "$LATEST")" = "$(git rev-parse HEAD)" ]; then
+            echo "❌ $LATEST is already on this commit. If an earlier run stopped partway, delete its tags (see its summary), then rerun."
+            exit 1
           fi
-          gh label create soak-test -R "$BUILD_REPO" --color 5319E7 \
-            --description "Failure found by the FinOps agent soak test" 2>/dev/null || true
-          gh label create release-blocker -R "$BUILD_REPO" --color D93F0B \
-            --description "Blocks the FinOps agent release (chaos or soak test failure)" 2>/dev/null || true
-          OPEN=$(gh issue list -R "$BUILD_REPO" --label soak-test --state open --limit 200 --json number,body \
-            | jq -r --arg m "$MARKER" '[.[] | select((.body // "") | contains($m)) | .number][0] // empty')
-          if [ -n "$OPEN" ]; then
-            echo "✅ Release-blocker issue #$OPEN for $NAME is already open"
-            exit 0
-          fi
-          BODY="$(printf '%s\n' "$MARKER" \
-            "Release candidate **$TAG** (commit \`$(git rev-parse HEAD)\`) has not finished its soak." "" \
-            "This issue blocks every FinOps agent release while it is open. The soak workflow closes it" \
-            "automatically when the soak ends GO, when it ends NO-GO and its NO-GO issue is open (that" \
-            "issue blocks the release instead), or when a later RC's soak replaces this one." "" \
-            "Anything else leaves it open: the tag push or image build failed, the soak didn't start, a" \
-            "deploy failed, the start check never passed, the soak hasn't ended yet, or the summary is" \
-            "INCOMPLETE or failed. A person then reads what happened and closes it by hand, saying why." "" \
-            "RC run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")"
-          URL=$(gh issue create -R "$BUILD_REPO" --title "$TITLE" --label release-blocker --label soak-test \
-            --body-file - <<< "$BODY")
-          echo "✅ Opened $URL"
-
-      - name: Create and push tag
-        if: steps.resolve-tag.outputs.skip != 'true'
-        id: push-tag
-        run: |
-          # Recorded before the push, so the build poll below can tell our run
-          # apart from an earlier one.
-          echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-          git tag -a "$TAG" -m "Release candidate $TAG"
-          git push $PUSH_ARGS origin "$TAG"
-
-      # The tag push triggers build-release.yaml, which dispatches to
-      # $BUILD_REPO. A dispatched run doesn't name our tag, so match on start
-      # time and event type (PR builds run the same workflow).
-      # For urgent-release this is the check that the build works before vX.Y.Z is tagged.
-      - name: Wait for image build
-        if: steps.resolve-tag.outputs.skip != 'true' && !inputs.dry_run
-        env:
-          GH_TOKEN: ${{ steps.generate-app-token.outputs.token }}
-          SINCE: ${{ steps.push-tag.outputs.since }}
-        timeout-minutes: 30
-        run: |
-          while [ -z "${RUN_ID:-}" ]; do
-            sleep 5
-            RUN_ID=$(gh run list --repo "$BUILD_REPO" --workflow "$BUILD_WORKFLOW" --created ">=$SINCE" \
-              --json databaseId,displayTitle \
-              --jq 'map(select(.displayTitle == "finops-agent-release"))[0].databaseId // empty')
-          done
-          gh run watch "$RUN_ID" --repo "$BUILD_REPO" --exit-status \
-            || { echo "❌ Image build for $TAG failed: $GITHUB_SERVER_URL/$BUILD_REPO/actions/runs/$RUN_ID"; exit 1; }
-
-      # A soak problem doesn't fail the RC cut: the release-blocker issue opened above stays open,
-      # so a soak that didn't start blocks the release until someone closes the issue by hand.
-      - name: Start the soak for this RC
-        id: soak
-        if: steps.resolve-tag.outputs.skip != 'true' && !inputs.dry_run && inputs.step != 'urgent-release'
-        env:
-          GH_TOKEN: ${{ steps.generate-app-token.outputs.token }}
-        run: |
-          if gh workflow run "$SOAK_WORKFLOW" --repo "$BUILD_REPO" \
-              -f rc_tag="$TAG" -f sha="$(git rev-parse HEAD)"; then
-            echo "started=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "started=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Soak did not start for $TAG. Start it manually; its release-blocker issue blocks the release until the soak settles it or someone closes it by hand."
-          fi
-
-      - name: Report
-        if: steps.resolve-tag.outputs.skip != 'true'
-        env:
-          SOAK_STARTED: ${{ steps.soak.outputs.started }}
-        run: |
-          if [ "$STEP" = "urgent-release" ]; then
-            NEXT="urgent-release: no soak; the release job promotes this RC now."
-          elif [ "$SOAK_STARTED" = "true" ]; then
-            NEXT="The soak was started automatically in \`$BUILD_REPO\`. If it holds, the release step promotes this RC."
-          elif [ "$DRY_RUN" = "true" ]; then
-            NEXT="Dry run: the soak was not started."
-          else
-            NEXT="⚠️ The soak did not start. Start it manually for \`$TAG\`; its release-blocker issue blocks the release until the soak settles it or someone closes it by hand."
-          fi
-
-          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          # Release candidate $TAG$([ "$DRY_RUN" = "true" ] && echo " (dry run, nothing was pushed)")
-
-          - Commit: \`$(git rev-parse HEAD)\`
-          - Image built by \`$BUILD_WORKFLOW\` in \`$BUILD_REPO\`
-
-          $NEXT
-          EOF
-
-  tag-agent:
-    name: Validate and tag ibm-finops-agent
-    needs: release-candidate
-    # For release, release-candidate is skipped, and !cancelled() keeps this job from being
-    # skipped with it.
-    if: >-
-      !cancelled() && (github.event.schedule == '0 21 * * 2' || inputs.step == 'release' ||
-      (inputs.step == 'urgent-release' && needs.release-candidate.result == 'success'))
-    runs-on: ubuntu-latest
-    outputs:
-      skip: ${{ steps.resolve-rc.outputs.skip }}
-      version: ${{ steps.resolve-rc.outputs.version }}
-      tag: ${{ steps.resolve-rc.outputs.tag }}
-      rc_tag: ${{ steps.resolve-rc.outputs.rc_tag }}
-      branch: ${{ steps.resolve-rc.outputs.branch }}
-      commit_sha: ${{ steps.commit-sha.outputs.commit_sha }}
-    steps:
-      - name: Generate app token to tag ibm-finops-agent and watch the build
-        id: generate-app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
-          repositories: |
-            ibm-finops-agent
-            integration-ci-cd
-
-      # Checkout repo and all tags first so git tag queries and commit checkout succeed
-      - name: Checkout ibm-finops-agent
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: develop
-          fetch-depth: 0
-          token: ${{ steps.generate-app-token.outputs.token }}
-
-      - name: Check cadence and resolve RC tag
-        id: resolve-rc
-        env:
-          NEW_RC_TAG: ${{ needs.release-candidate.outputs.tag }}
-          NEW_RC_SHA: ${{ needs.release-candidate.outputs.sha }}
-        run: |
-          # Bi-weekly check: only run on alternate Tuesdays (4 days after anchor Friday)
-          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
-            ANCHOR=$(date -u -d "2026-11-20" +%s)
-            NOW=$(date -u +%s)
-            DAYS=$(( (NOW - ANCHOR) / 86400 ))
-            if [ $(( DAYS % 14 )) -ne 4 ]; then
-              echo "⏭️ Off-week Tuesday (days since anchor: $DAYS); skipping automated release."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-
-          if [ "$STEP" = "urgent-release" ]; then
-            # The RC the release-candidate job just cut. A dry run never pushed its tag, so use its commit.
-            RC_TAG="$NEW_RC_TAG"
-            RC_SHA="$NEW_RC_SHA"
-          else
-            if [ -n "$INPUT_SHA" ]; then
-              echo "❌ release promotes the latest RC's commit, so sha can't be set. Use release-candidate or urgent-release to pick a commit."
-              exit 1
-            fi
-            RC_TAG=$(git tag -l "v*-rc.*" | grep -E "^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$" | sort -V | tail -n 1)
-            if [ -z "$RC_TAG" ]; then
-              echo "❌ No release candidate tag found to promote"
-              exit 1
-            fi
-            RC_SHA=$(git rev-list -n 1 "refs/tags/$RC_TAG")
-            echo "🤖 Auto-selected latest RC tag: $RC_TAG"
-          fi
-
-          RC_VERSION="${RC_TAG#v}"
-          VERSION="${RC_VERSION%-rc.*}"
+          IFS=. read -r MAJOR MINOR PATCH <<< "${LATEST#v}"
+          VERSION="${MAJOR}.${MINOR}.$(( PATCH + 1 ))"
           TAG="v${VERSION}"
-          BRANCH="finops-agent-${TAG}"
 
-          # Switch working directory to the commit of the RC that soaked
-          git checkout "$RC_SHA"
-
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "rc_tag=$RC_TAG" >> "$GITHUB_OUTPUT"
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "branch=finops-agent-${TAG}"
+            echo "commit_sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
-          echo "RC_TAG=$RC_TAG" >> "$GITHUB_ENV"
-          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
+          echo "✅ Releasing $TAG (after $LATEST) from $(git rev-parse HEAD)"
 
-          echo "✅ Promoting $RC_TAG to final release $TAG ($VERSION)"
-
-      - name: Record commit SHA
-        if: steps.resolve-rc.outputs.skip != 'true'
-        id: commit-sha
-        run: |
-          COMMIT_SHA=$(git rev-parse HEAD)
-          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
-          echo "Tagging commit: $COMMIT_SHA"
-
-      - name: Verify RC commit is on develop
-        if: steps.resolve-rc.outputs.skip != 'true'
-        run: |
-          git fetch origin develop
-          if ! git merge-base --is-ancestor HEAD origin/develop; then
-            echo "❌ RC commit $(git rev-parse HEAD) is not on develop"
-            exit 1
-          fi
-          echo "✅ RC commit is an ancestor of develop"
-
-      # The release-candidate step opens "[release-blocker] Soak rc-<tag>: not finished" for every RC.
-      # The soak workflow closes it on GO, on NO-GO once its NO-GO issue is open, or when a later
-      # RC's soak replaces it. Any other outcome leaves it open until a person closes it, and that
-      # blocks every release here, including later RCs. urgent-release ignores them, and logs
-      # who waived the soak, why, and which issues were open.
+      # Chaos and soak checks in $BUILD_REPO open release-blocker issues, and
+      # people open one to stop a release by hand.
       - name: Check for release blocker issues
-        if: steps.resolve-rc.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.generate-app-token.outputs.token }}
-          ACTOR: ${{ github.triggering_actor }}
         run: |
-          echo "Checking for open release-blocker issues in $BUILD_REPO..."
           BLOCKERS=$(gh issue list --repo "$BUILD_REPO" \
             --state open \
             --label "release-blocker" \
             --json number,title,url \
             --jq '.[] | "- [#\(.number)](\(.url)): \(.title)"')
-
-          if [ "$STEP" = "urgent-release" ]; then
-            echo "::warning::Soak waived by @$ACTOR: $WAIVER"
-            echo "Ignored open release-blocker issues: ${BLOCKERS:-none}"
-            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          ### ⚠️ Soak waived by @$ACTOR
-
-          > $WAIVER
-
-          Open release-blocker issues in \`$BUILD_REPO\`, ignored:
-          ${BLOCKERS:-none}
-          EOF
-            exit 0
-          fi
 
           if [ -n "$BLOCKERS" ]; then
             echo "❌ Release blocked by open release-blocker issues in $BUILD_REPO:"
@@ -438,24 +133,18 @@ jobs:
             cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ### ❌ Release Gate Failed: Open Release Blockers
 
-          The following open issues in \`$BUILD_REPO\` are blocking this release:
+          The following open issues in \`$BUILD_REPO\` are blocking this release.
+          If the release can go ahead anyway, close them with a comment saying why, then rerun.
           $BLOCKERS
           EOF
+            # A dry run goes on, so one run checks every step.
+            [ "$DRY_RUN" = "true" ] && { echo "::warning::Dry run continues; a real run stops here."; exit 0; }
             exit 1
           fi
           echo "✅ No open release blockers found in $BUILD_REPO"
 
-      - name: Check tag doesn't exist
-        if: steps.resolve-rc.outputs.skip != 'true'
-        run: |
-          if git ls-remote --exit-code --tags origin "$TAG" >/dev/null 2>&1; then
-            echo "❌ Tag $TAG already exists, so $RC_TAG was already released. Cut a new RC with release-candidate."
-            exit 1
-          fi
-          echo "✅ Tag $TAG is available"
-
+      # A push of a tag that already exists is rejected, so this fails before anything lands.
       - name: Create and push tag
-        if: steps.resolve-rc.outputs.skip != 'true'
         id: push-tag
         run: |
           # Recorded before the push, so the build poll below can tell our run
@@ -468,7 +157,7 @@ jobs:
       # $BUILD_REPO. A dispatched run doesn't name our tag, so match on start
       # time and event type (PR builds run the same workflow).
       - name: Wait for image build
-        if: steps.resolve-rc.outputs.skip != 'true' && !inputs.dry_run
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ steps.generate-app-token.outputs.token }}
           SINCE: ${{ steps.push-tag.outputs.since }}
@@ -483,10 +172,20 @@ jobs:
           gh run watch "$RUN_ID" --repo "$BUILD_REPO" --exit-status \
             || { echo "❌ Image build for $TAG failed: $GITHUB_SERVER_URL/$BUILD_REPO/actions/runs/$RUN_ID"; exit 1; }
 
+  update-chart:
+    name: Update finops-agent-chart
+    needs: tag-agent
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.tag-agent.outputs.version }}
+      TAG: ${{ needs.tag-agent.outputs.tag }}
+      BRANCH: ${{ needs.tag-agent.outputs.branch }}
+    steps:
       # The build only starts the copy to the customer-facing registry (in another repo) and
       # doesn't wait for it. The chart must not point at an image customers can't pull yet.
+      # First in this job, so "Re-run failed jobs" after a timeout resumes here.
       - name: Wait for image in icr.io/ibm-finops
-        if: steps.resolve-rc.outputs.skip != 'true' && !inputs.dry_run
+        if: ${{ !inputs.dry_run }}
         timeout-minutes: 30
         run: |
           until docker manifest inspect "icr.io/ibm-finops/agent:$TAG" >/dev/null; do
@@ -495,17 +194,6 @@ jobs:
           done
           echo "✅ icr.io/ibm-finops/agent:$TAG can be pulled"
 
-  update-chart:
-    name: Update finops-agent-chart
-    needs: tag-agent
-    # !cancelled(): a skipped release-candidate job upstream must not skip this one.
-    if: ${{ !cancelled() && needs.tag-agent.result == 'success' && needs.tag-agent.outputs.skip != 'true' }}
-    runs-on: ubuntu-latest
-    env:
-      VERSION: ${{ needs.tag-agent.outputs.version }}
-      TAG: ${{ needs.tag-agent.outputs.tag }}
-      BRANCH: ${{ needs.tag-agent.outputs.branch }}
-    steps:
       - name: Generate app token to update finops-agent-chart
         id: generate-app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -605,11 +293,10 @@ jobs:
     name: Release Summary
     needs: [tag-agent, update-chart]
     runs-on: ubuntu-latest
-    if: always() && needs.tag-agent.result != 'skipped' && needs.tag-agent.outputs.skip != 'true'
+    if: always()
     env:
       VERSION: ${{ needs.tag-agent.outputs.version }}
       TAG: ${{ needs.tag-agent.outputs.tag }}
-      RC_TAG: ${{ needs.tag-agent.outputs.rc_tag }}
       COMMIT_SHA: ${{ needs.tag-agent.outputs.commit_sha }}
     steps:
       - name: Report status
@@ -634,7 +321,7 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           # $TITLE
 
-          - Promoted from \`$RC_TAG\` (commit: \`${COMMIT_SHA:0:7}\`)
+          - Commit: \`${COMMIT_SHA:0:7}\`
           - $(mark "$TAG_RESULT") ibm-finops-agent tagged and image built
           - $(mark "$CHART_RESULT") finops-agent-chart published (its publish workflow opens the kubecost PR — merge it to finish the release)
 

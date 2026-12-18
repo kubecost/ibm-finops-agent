@@ -97,3 +97,21 @@ Clean up with `kind delete cluster --name agent-test && rm test-values.yaml`.
 ## CI
 
 PR builds are pushed to `icr.io/kubecost/agent-pr:pr-<PR>-<sha>` (amd64, arm64, s390x); a bot comments the tag on the PR. Release candidates and releases are pushed to `icr.io/kubecost/agent:<tag>`. All of them are also copied to Harbor.
+
+## Release
+
+```sh
+gh workflow run release.yaml -R kubecost/ibm-finops-agent -f dry_run=true   # check first
+gh workflow run release.yaml -R kubecost/ibm-finops-agent                   # release develop HEAD
+gh workflow run release.yaml -R kubecost/ibm-finops-agent -f sha=<40-char sha on develop>
+```
+
+[`release.yaml`](.github/workflows/release.yaml) releases the next patch version (`v1.0.35` -> `v1.0.36`):
+
+1. Stops if any `release-blocker` issue is open in kubecost/integration-ci-cd. To release anyway, close them with a comment saying why.
+2. Tags `vX.Y.Z` and waits for the image build in integration-ci-cd, then for `icr.io/ibm-finops/agent:vX.Y.Z`.
+3. Bumps finops-agent-chart through an approved PR and tags it; its publish workflow opens the kubecost/kubecost subchart PR. Merge that PR to finish.
+
+If a run stops after a tag is pushed, its summary lists the tags to delete before rerunning.
+
+Release candidate: push a `vX.Y.Z-rc.N` tag. It builds `icr.io/kubecost/agent:vX.Y.Z-rc.N` and nothing else. To soak it, run `finops-agent-soak.yaml` in integration-ci-cd with `rc_tag`.
