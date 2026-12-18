@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	gohttp "net/http"
 	"net/http/pprof"
 	"os"
@@ -51,15 +52,23 @@ func main() {
 	// Shared application utilities (http router, diagnostics, etc...)
 	router := httprouter.New()
 
-	// Add profiling endpoints if enabled
+	// Profiling endpoints, if enabled, get their own loopback-only listener instead of the
+	// cluster-reachable port 9003. kubectl port-forward reaches them.
 	if env.IsPProfEnabled() {
-		router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/", pprof.Index)
-		router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/cmdline", pprof.Cmdline)
-		router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/profile", pprof.Profile)
-		router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/symbol", pprof.Symbol)
-		router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/trace", pprof.Trace)
-		router.Handler(gohttp.MethodGet, "/debug/pprof/goroutine", pprof.Handler("goroutine"))
-		router.Handler(gohttp.MethodGet, "/debug/pprof/heap", pprof.Handler("heap"))
+		pprofServer := newPprofServer()
+		log.Infof("Serving profiling endpoints on %s", pprofServer.Addr)
+		go func() {
+			err := pprofServer.ListenAndServe()
+			if err != nil && !errors.Is(err, gohttp.ErrServerClosed) {
+				log.Errorf("Error starting pprof server: %s", err)
+			}
+		}()
+		defer func() {
+			err := pprofServer.Close()
+			if err != nil {
+				log.Errorf("Error closing pprof server: %s", err)
+			}
+		}()
 	}
 
 	diag := diagnostics.NewDiagnosticService()
@@ -191,6 +200,25 @@ func main() {
 	defer exporter.Stop()
 
 	WaitForSignal()
+}
+
+// pprofAddr is where the profiling endpoints listen when PPROF_ENABLED=true. It is a loopback
+// address, so the endpoints are reachable from inside the pod (for example through kubectl
+// port-forward) but not from the cluster network.
+const pprofAddr = "127.0.0.1:6060"
+
+// newPprofServer returns a server for the net/http/pprof endpoints on pprofAddr.
+func newPprofServer() *gohttp.Server {
+	router := httprouter.New()
+	router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/", pprof.Index)
+	router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/cmdline", pprof.Cmdline)
+	router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/profile", pprof.Profile)
+	router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/symbol", pprof.Symbol)
+	router.HandlerFunc(gohttp.MethodGet, "/debug/pprof/trace", pprof.Trace)
+	router.Handler(gohttp.MethodGet, "/debug/pprof/goroutine", pprof.Handler("goroutine"))
+	router.Handler(gohttp.MethodGet, "/debug/pprof/heap", pprof.Handler("heap"))
+
+	return http.NewServer(pprofAddr, router)
 }
 
 // healthzHandler returns an HTTP handler for the /healthz liveness endpoint.
