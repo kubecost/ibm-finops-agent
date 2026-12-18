@@ -332,3 +332,45 @@ jobs:
               --add-label "unit tests passed" \
               --remove-label "unit tests failed"
           fi
+
+  # Static checks of the workflows. zizmor fails on template injection and its other audits;
+  # suppressions are in .github/zizmor.yml, each with its reason. Then every executable
+  # .github/scripts/check-*.sh runs; there may be none.
+  workflow-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install zizmor
+        env:
+          ZIZMOR_VERSION: "1.16.3"
+        run: pipx install "zizmor==${ZIZMOR_VERSION}"
+
+      # --offline: the result depends only on this commit and zizmor needs no token, so a GitHub API
+      # outage, a rate limit or a new advisory for an unrelated action can't fail a PR. The online-only
+      # audits (impostor-commit, known-vulnerable-actions, ref-confusion, ref-version-mismatch,
+      # stale-action-refs) don't run.
+      # --strict-collection: a workflow zizmor can't parse fails the job instead of being skipped.
+      - name: zizmor
+        run: zizmor --offline --strict-collection .
+
+      - name: Workflow check scripts
+        run: |
+          status=0
+          for check in .github/scripts/check-*.sh; do
+            [ -e "$check" ] || continue # no check scripts
+            if [ ! -x "$check" ]; then
+              echo "::error file=$check::$check is not executable, so it would never run"
+              status=1
+              continue
+            fi
+            echo "::group::$check"
+            "$check" || { echo "::error file=$check::$check failed"; status=1; }
+            echo "::endgroup::"
+          done
+          exit "$status"
