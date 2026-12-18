@@ -1,0 +1,5 @@
+name: Fixture unparseable
+jobs:
+  tag:
+    runs-on: [ubuntu-latest
+    steps: ::

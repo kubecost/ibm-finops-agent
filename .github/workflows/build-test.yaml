@@ -84,6 +84,9 @@ jobs:
     # The job authenticates with the app token, not GITHUB_TOKEN.
     permissions: {}
     steps:
+      # This job reads the release bot key outside the `release` environment, because it runs on
+      # every same-repo pull request and cannot wait for a reviewer. That is a documented exception
+      # in .github/scripts/check-release-secrets.sh, which lists what it waits for.
       - name: Generate app token with permissions to dispatch to integration-ci-cd
         id: generate-app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -92,7 +95,7 @@ jobs:
           client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
           private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
           repositories: integration-ci-cd
-          permission-contents: write
+          permission-contents: write # gh api repos/kubecost/integration-ci-cd/dispatches (repository dispatch)
       - name: Trigger finops-agent-pr dispatch
         env:
           GH_TOKEN: ${{ steps.generate-app-token.outputs.token }}

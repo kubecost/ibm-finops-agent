@@ -1,0 +1,15 @@
+# Fails: the exception for build-test.yaml:trigger_pr_image is stale because the job now runs in
+# the release environment. Remove the entry from EXCEPTIONS.
+name: Fixture stale exception
+on: pull_request
+permissions: {}
+jobs:
+  trigger_pr_image:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
+          permission-contents: write

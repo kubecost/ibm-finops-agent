@@ -1,0 +1,14 @@
+# Fails: the exception for go-security-update.yaml:update is stale because the job no longer exists
+# (it was renamed), and the renamed job is not excused.
+name: Fixture stale exception, renamed job
+on: workflow_dispatch
+permissions: {}
+jobs:
+  open-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
+          permission-contents: write

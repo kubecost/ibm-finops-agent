@@ -1,0 +1,37 @@
+# Passes: every job that reads a release key declares `environment: release`, and every app token
+# step sets a literal permission-* input.
+name: Fixture good
+on: workflow_dispatch
+permissions: {}
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Generate app token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
+          repositories: ibm-finops-agent
+          permission-contents: write
+  chart:
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+    steps:
+      - name: Generate approver token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.KC_ACTIONS_APPROVER_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.KC_ACTIONS_APPROVER_BOT_APP_PRIVATE_KEY }}
+          repositories: finops-agent-chart
+          permission-pull-requests: write
+  unrelated:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "uses the default token only"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOT_A_KEY: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY_BACKUP }}

@@ -1,0 +1,15 @@
+# Fails: the job reads the bot key and declares no environment.
+name: Fixture missing environment
+on: workflow_dispatch
+permissions: {}
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate app token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.KC_ACTIONS_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.KC_ACTIONS_BOT_APP_PRIVATE_KEY }}
+          repositories: ibm-finops-agent
+          permission-contents: write

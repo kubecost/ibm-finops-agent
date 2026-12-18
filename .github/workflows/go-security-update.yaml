@@ -46,6 +46,9 @@ jobs:
       contents: read
     steps:
       # The GitHub App token lets the pushed branch trigger CI.
+      # This job reads the release bot key outside the `release` environment, because it runs
+      # unattended on a schedule and cannot wait for a reviewer. That is a documented exception in
+      # .github/scripts/check-release-secrets.sh, which lists what it waits for.
       - name: Generate an app token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
