@@ -102,18 +102,20 @@ var _ = Describe("Node name in a stats summary", func() {
 		_, err := summaryClient.GetNodeData()
 		Expect(err).To(HaveOccurred())
 
-		var warnings []string
+		var dropped []string
 		for line := range strings.SplitSeq(strings.TrimSpace(logged.String()), "\n") {
 			var entry struct {
 				Level   string
 				Message string
 			}
 			Expect(json.Unmarshal([]byte(line), &entry)).To(Succeed())
-			if entry.Level == "warn" {
-				warnings = append(warnings, entry.Message)
+			// Other warnings, such as one about a CA bundle that is missing outside a cluster, are not
+			// this test's concern.
+			if entry.Level == "warn" && strings.Contains(entry.Message, "was dropped") {
+				dropped = append(dropped, entry.Message)
 			}
 		}
-		Expect(warnings).To(ConsistOf(`node data for "nodename2" was dropped: the kubelet reported node name "x/y"`))
+		Expect(dropped).To(ConsistOf(`node data for "nodename2" was dropped: the kubelet reported node name "x/y"`))
 	})
 })
 
