@@ -58,7 +58,7 @@ jobs:
       branch: ${{ steps.resolve.outputs.branch }}
       commit_sha: ${{ steps.resolve.outputs.commit_sha }}
     steps:
-      - name: Generate app token to tag ibm-finops-agent and watch the build
+      - name: Generate app token to tag ibm-finops-agent and read integration-ci-cd issues
         id: generate-app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -92,9 +92,9 @@ jobs:
             echo "❌ Could not determine latest release tag"
             exit 1
           fi
-          # Also stops a rerun after a partial failure from releasing the same commit as the next version.
-          if [ "$(git rev-list -n 1 "$LATEST")" = "$(git rev-parse HEAD)" ]; then
-            echo "❌ $LATEST is already on this commit. If an earlier run stopped partway, delete its tags (see its summary), then rerun."
+          # Stops an old sha, or a second run of a release that stopped partway, from shipping as the next version.
+          if git merge-base --is-ancestor HEAD "$LATEST"; then
+            echo "❌ $LATEST already includes this commit. To finish a run that stopped partway, use its Re-run failed jobs."
             exit 1
           fi
           IFS=. read -r MAJOR MINOR PATCH <<< "${LATEST#v}"
@@ -139,33 +139,11 @@ jobs:
           echo "✅ No open release blockers found in $BUILD_REPO"
 
       # A push of a tag that already exists is rejected, so this fails before anything lands.
+      # The tag push triggers build-release.yaml, which starts the image build in $BUILD_REPO.
       - name: Create and push tag
-        id: push-tag
         run: |
-          # Recorded before the push, so the build poll below can tell our run
-          # apart from an earlier release's.
-          echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           git tag -a "$TAG" -m "Release $TAG"
           git push $PUSH_ARGS origin "$TAG"
-
-      # The tag push triggers build-release.yaml, which dispatches to
-      # $BUILD_REPO. A dispatched run doesn't name our tag, so match on start
-      # time and event type (PR builds run the same workflow).
-      - name: Wait for image build
-        if: ${{ !inputs.dry_run }}
-        env:
-          GH_TOKEN: ${{ steps.generate-app-token.outputs.token }}
-          SINCE: ${{ steps.push-tag.outputs.since }}
-        timeout-minutes: 30
-        run: |
-          while [ -z "${RUN_ID:-}" ]; do
-            sleep 5
-            RUN_ID=$(gh run list --repo "$BUILD_REPO" --workflow "$BUILD_WORKFLOW" --created ">=$SINCE" \
-              --json databaseId,displayTitle \
-              --jq 'map(select(.displayTitle == "finops-agent-release"))[0].databaseId // empty')
-          done
-          gh run watch "$RUN_ID" --repo "$BUILD_REPO" --exit-status \
-            || { echo "❌ Image build for $TAG failed: $GITHUB_SERVER_URL/$BUILD_REPO/actions/runs/$RUN_ID"; exit 1; }
 
   update-chart:
     name: Update finops-agent-chart
@@ -176,15 +154,14 @@ jobs:
       TAG: ${{ needs.tag-agent.outputs.tag }}
       BRANCH: ${{ needs.tag-agent.outputs.branch }}
     steps:
-      # The build only starts the copy to the customer-facing registry (in another repo) and
-      # doesn't wait for it. The chart must not point at an image customers can't pull yet.
-      # First in this job, so "Re-run failed jobs" after a timeout resumes here.
+      # The image reaches icr.io/ibm-finops only once the build and its copy succeeded, so this is
+      # the one image check. First in this job: after fixing a failed build, "Re-run failed jobs".
       - name: Wait for image in icr.io/ibm-finops
         if: ${{ !inputs.dry_run }}
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           until docker manifest inspect "icr.io/ibm-finops/agent:$TAG" >/dev/null; do
-            echo "⏳ icr.io/ibm-finops/agent:$TAG can't be pulled yet"
+            echo "⏳ icr.io/ibm-finops/agent:$TAG can't be pulled yet; if this times out, check $BUILD_WORKFLOW in $BUILD_REPO"
             sleep 30
           done
           echo "✅ icr.io/ibm-finops/agent:$TAG can be pulled"
@@ -317,26 +294,30 @@ jobs:
           # $TITLE
 
           - Commit: \`${COMMIT_SHA:0:7}\`
-          - $(mark "$TAG_RESULT") ibm-finops-agent tagged and image built
-          - $(mark "$CHART_RESULT") finops-agent-chart published (its publish workflow opens the kubecost PR — merge it to finish the release)
+          - $(mark "$TAG_RESULT") ibm-finops-agent tagged
+          - $(mark "$CHART_RESULT") image in icr.io, finops-agent-chart published (its publish workflow opens the kubecost PR — merge it to finish the release)
 
           [agent tag]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG) &middot;
           [chart release](https://github.com/$CHART_REPO/releases/tag/$TAG) &middot;
           [kubecost PR](https://github.com/kubecost/kubecost/pulls?q=finops-agent+subchart+$VERSION)
           EOF
 
-      # A dry run pushes no tags, so there is never anything to clean up.
-      - name: Add cleanup instructions
+      # The agent tag push is tag-agent's last step, so a failed tag-agent pushed nothing.
+      - name: Add recovery instructions
         if: ${{ !inputs.dry_run && contains(needs.*.result, 'failure') }}
+        env:
+          TAG_RESULT: ${{ needs.tag-agent.result }}
         run: |
+          if [ "$TAG_RESULT" != "success" ]; then
+            echo "Nothing was pushed. Fix the error above and run again." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
 
-          ## Manual cleanup
+          ## The release stopped after tagging $TAG
 
-          The release stopped partway through. Delete whichever tags were pushed:
+          Fix the cause (for a failed image build: \`$BUILD_WORKFLOW\` in \`$BUILD_REPO\`), then **Re-run failed jobs** here. Don't delete the tag: its image may already be public.
 
-          \`\`\`bash
-          gh api -X DELETE repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG
-          gh api -X DELETE repos/$CHART_REPO/git/refs/tags/$TAG
-          \`\`\`
+          To abandon $TAG instead, only if \`icr.io/ibm-finops/agent:$TAG\` doesn't exist:
+          \`gh release delete $TAG -R $GITHUB_REPOSITORY --cleanup-tag -y\`
           EOF

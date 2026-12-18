@@ -108,10 +108,10 @@ gh workflow run release.yaml -R kubecost/ibm-finops-agent -f sha=<40-char sha on
 
 [`release.yaml`](.github/workflows/release.yaml) releases the next patch version (`v1.0.35` -> `v1.0.36`):
 
-1. Stops if any `release-blocker` issue is open in kubecost/integration-ci-cd. To release anyway, close them with a comment saying why.
-2. Tags `vX.Y.Z` and waits for the image build in integration-ci-cd, then for `icr.io/ibm-finops/agent:vX.Y.Z`.
+1. Stops if any `release-blocker` issue is open in kubecost/integration-ci-cd. Only people and chaos nightly FAILs open them, so also check the last `finops-agent-chaos.yaml` run there. To release anyway, close them with a comment saying why.
+2. Tags `vX.Y.Z` (integration-ci-cd builds the image) and waits until `icr.io/ibm-finops/agent:vX.Y.Z` can be pulled.
 3. Bumps finops-agent-chart through an approved PR and tags it; its publish workflow opens the kubecost/kubecost subchart PR. Merge that PR to finish.
 
-If a run stops after a tag is pushed, its summary lists the tags to delete before rerunning.
+If a run fails, its summary says what to do. After the tag push, fix the cause and use **Re-run failed jobs**; don't delete the tag.
 
-Release candidate: push a `vX.Y.Z-rc.N` tag. It builds `icr.io/kubecost/agent:vX.Y.Z-rc.N` and nothing else. To soak it, run `finops-agent-soak.yaml` in integration-ci-cd with `rc_tag`.
+Release candidate: push a `vX.Y.Z-rc.N` tag (image only, see CI). To soak it, run `finops-agent-soak.yaml` in integration-ci-cd with `rc_tag`.
