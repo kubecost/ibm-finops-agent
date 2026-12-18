@@ -288,8 +288,10 @@ jobs:
       # paths so GITHUB_EVENT_PATH, GITHUB_OUTPUT, and GITHUB_STEP_SUMMARY resolve unchanged, and
       # forward an allowlist of the step environment by name (values never appear on the docker
       # command line). The rest of the runner environment, including its ACTIONS_* variables, stays
-      # on the host. To pin by digest instead of tag, use
-      # public.ecr.aws/u8u5i0e2/kc-pr-agent@sha256:<digest> (see SECURITY.md).
+      # on the host. The image is pinned by digest (see SECURITY.md). To move to a new release, resolve
+      # its digest with `crane digest public.ecr.aws/u8u5i0e2/kc-pr-agent:<tag>` and update
+      # PR_AGENT_IMAGE here and ACTION_REF in the report job. .github/scripts/check-pr-agent.sh
+      # checks this step.
       - name: PR Agent action step
         id: pragent
         if: steps.head.outputs.run == 'true'
@@ -317,7 +319,7 @@ jobs:
           sys.exit(subprocess.call(cmd))
         env:
           # NO_AUTO_UPDATE
-          PR_AGENT_IMAGE: public.ecr.aws/u8u5i0e2/kc-pr-agent:v0.47
+          PR_AGENT_IMAGE: public.ecr.aws/u8u5i0e2/kc-pr-agent@sha256:4faacd918c228d0f6f4c2b1494b44d0f51108ac989824ad0dc267c205737a5e7 # v0.47 (index: linux/amd64, linux/arm64)
           GITHUB_ACTION_CONFIG__WORKFLOW_SUMMARY_SHOW_DETAILED_OUTPUT: "true"
           GITHUB_ACTION_CONFIG__WORKFLOW_SUMMARY_SHOW_COST: "true"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -423,7 +425,7 @@ jobs:
           AGENT_RESULT: ${{ needs.pr_agent_job.result }}
           AGENT_VERSION: ${{ needs.pr_agent_job.outputs.agent-version }}
           # NO_AUTO_UPDATE
-          ACTION_REF: public.ecr.aws/u8u5i0e2/kc-pr-agent:v0.47
+          ACTION_REF: public.ecr.aws/u8u5i0e2/kc-pr-agent@sha256:4faacd918c228d0f6f4c2b1494b44d0f51108ac989824ad0dc267c205737a5e7 # v0.47
         with:
           script: |
             const escape = value => String(value).replace(/[&<>"]/g, c =>
