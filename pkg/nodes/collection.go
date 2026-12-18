@@ -104,6 +104,15 @@ func (nssc *NodeStatsSummaryClient) GetNodeData() ([]*stats.Summary, error) {
 					errLock.Lock()
 					errs = append(errs, fmt.Errorf("error converting node data: %w", err))
 					errLock.Unlock()
+				} else if data.Node.NodeName != currentNode.Name {
+					// A kubelet reports the name of the node it runs on. A summary that names
+					// another node does not describe the node that was queried, so drop it
+					// instead of attributing its usage to the wrong node.
+					mismatch := nodeNameMismatchError(currentNode.Name, data.Node.NodeName)
+					log.Warnf("%s", mismatch)
+					errLock.Lock()
+					errs = append(errs, mismatch)
+					errLock.Unlock()
 				} else {
 					m.Lock()
 					statsList = append(statsList, data)
