@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net"
+	gohttp "net/http"
 	"sync/atomic"
 	"testing"
 
@@ -78,5 +80,41 @@ func TestPublishHealthCheckers(t *testing.T) {
 	}
 	if len(*published) != 2 {
 		t.Fatalf("expected 2 health checkers, got %d", len(*published))
+	}
+}
+
+// TestNewPprofServer verifies the profiling endpoints listen on a loopback address, with limits,
+// and are served there (M2).
+func TestNewPprofServer(t *testing.T) {
+	srv := newPprofServer()
+
+	host, _, err := net.SplitHostPort(srv.Addr)
+	if err != nil {
+		t.Fatalf("pprof server address %q: %s", srv.Addr, err)
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		t.Errorf("pprof server listens on %q, want a loopback address", srv.Addr)
+	}
+	if srv.ReadHeaderTimeout <= 0 || srv.IdleTimeout <= 0 || srv.MaxHeaderBytes <= 0 {
+		t.Errorf("pprof server limits not set: ReadHeaderTimeout=%v IdleTimeout=%v MaxHeaderBytes=%d",
+			srv.ReadHeaderTimeout, srv.IdleTimeout, srv.MaxHeaderBytes)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	for _, path := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/goroutine", "/debug/pprof/heap"} {
+		resp, err := gohttp.Get("http://" + ln.Addr().String() + path)
+		if err != nil {
+			t.Fatalf("GET %s: %s", path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != gohttp.StatusOK {
+			t.Errorf("GET %s: status %d, want 200", path, resp.StatusCode)
+		}
 	}
 }
