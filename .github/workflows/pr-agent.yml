@@ -18,6 +18,10 @@
 # This workflow works in for repository (public or private, any organization): it runs the public ECR image directly
 # Copy to .github/workflows/pr-agent.yml in the consuming repository
 #
+# Changes in this copy that the template needs too: the image pinned by digest, the allowlist of
+# variables forwarded to the container, and the separate record_review job that holds statuses: write.
+# .github/scripts/check-pr-agent.sh fails when a later copy of the template drops them.
+#
 # scripts/aws-add-pr-agent-iam-role-for-repo.sh creates the IAM trust for one repository and sets the
 # variables below on it from your shell (.env-template).
 #
