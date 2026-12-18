@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/ibm/finops-agent/pkg/cluster"
@@ -61,6 +62,18 @@ func (nssc *NodeStatsSummaryClient) GetNodeData() ([]*stats.Summary, error) {
 		bearerToken = token
 	}
 
+	// Direct kubelet requests use the kubelet-only token when its file is set. If that file cannot
+	// be read the whole collection fails, so the in-cluster token is never sent to a kubelet in its
+	// place. With FORCE_KUBE_PROXY no kubelet is contacted, so the file is not read.
+	kubeletToken := bearerToken
+	if nssc.config.KubeletTokenFile != "" && !nssc.config.ProxyConfig.ForceKubeProxy {
+		token, err := readKubeletToken(nssc.config.KubeletTokenFile)
+		if err != nil {
+			return nil, err
+		}
+		kubeletToken = token
+	}
+
 	nodes = getReadyNodes(nssc.cache)
 
 	var wg sync.WaitGroup
@@ -90,10 +103,12 @@ func (nssc *NodeStatsSummaryClient) GetNodeData() ([]*stats.Summary, error) {
 			nd := nodeFetchData{
 				nodeName:       currentNode.Name,
 				ClusterHostURL: nssc.clusterHostUrl,
+				bearerToken:    bearerToken,
+				kubeletToken:   kubeletToken,
 			}
 			connectionMethods := nssc.config.connectionOptions(currentNode, nd)
 
-			resp, err := retrieveNodeData(nssc.endpoint, connectionMethods, bearerToken)
+			resp, err := retrieveNodeData(nssc.endpoint, connectionMethods)
 			if err != nil {
 				errLock.Lock()
 				errs = append(errs, fmt.Errorf("error retrieving node data: %w", err))
@@ -129,14 +144,17 @@ func (nssc *NodeStatsSummaryClient) GetNodeData() ([]*stats.Summary, error) {
 type nodeFetchData struct {
 	nodeName       string
 	ClusterHostURL string
+	// bearerToken is sent through the API server, kubeletToken directly to the kubelet.
+	bearerToken  string
+	kubeletToken string
 }
 
 // retrieveNodeData fetches summary and container data for the node
-func retrieveNodeData(endpoint string, connectionMethods []connectionMethod, bearerToken string) ([]byte, error) {
+func retrieveNodeData(endpoint string, connectionMethods []connectionMethod) ([]byte, error) {
 
 	// Fail after trying all connections the alloted number of retries
 	for _, cm := range connectionMethods {
-		data, err := cm.client.AttemptEndPoint(http.MethodGet, cm.API.formatEndpoint(endpoint), bearerToken)
+		data, err := cm.client.AttemptEndPoint(http.MethodGet, cm.API.formatEndpoint(endpoint), cm.bearerToken)
 		if err == nil {
 			return data, err
 		} else {
@@ -226,4 +244,18 @@ func (nssc *NodeStatsSummaryClient) getBearerToken() (string, error) {
 		return "", fmt.Errorf("could not read bearer token from file")
 	}
 	return string(token), nil
+}
+
+// readKubeletToken reads the kubelet-only token from path, which is read on every collection so
+// that a rotated token is picked up. Surrounding whitespace is not part of the token.
+func readKubeletToken(path string) (string, error) {
+	token, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("could not read the kubelet token file set by %s: %w", KubeletTokenFileEnvVar, err)
+	}
+	trimmed := strings.TrimSpace(string(token))
+	if trimmed == "" {
+		return "", fmt.Errorf("the kubelet token file set by %s is empty: %s", KubeletTokenFileEnvVar, path)
+	}
+	return trimmed, nil
 }
