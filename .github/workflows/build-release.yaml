@@ -10,6 +10,9 @@ permissions: {}
 jobs:
   trigger:
     runs-on: ubuntu-latest
+    # Reads the bot app key, so the job runs only once the `release` environment's rules allow it.
+    # This workflow runs for every v* tag, release candidates included, so each one needs an approval.
+    environment: release
     steps:
       - name:
           Generate app token with permissions to dispatch to integration-ci-cd

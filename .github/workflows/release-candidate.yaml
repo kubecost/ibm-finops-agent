@@ -56,6 +56,9 @@ jobs:
   tag-release-candidate:
     name: Tag release candidate and build image
     runs-on: ubuntu-latest
+    # Reads the bot app key, so the job runs only once the `release` environment's rules allow it.
+    # check-release-secrets.sh requires this for every job that reads a release key.
+    environment: release
     steps:
       - name: Generate app token to tag ibm-finops-agent and watch the build
         id: generate-app-token
