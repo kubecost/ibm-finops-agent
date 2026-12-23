@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/opencost/opencost/core/pkg/log"
 )
 
 var _ = Describe("Client Proxy", func() {
@@ -478,5 +480,160 @@ var _ = Describe("ApptioClient doWithRetry", func() {
 		// the 3xx is handed back, so the upload fails closed instead of being replayed elsewhere
 		Expect(resp.StatusCode).To(Equal(http.StatusTemporaryRedirect))
 		Expect(hits.Load()).To(BeZero())
+	})
+})
+
+// logCapture collects the agent's log output while a spec runs.
+type logCapture struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *logCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+func (c *logCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+// Messages returns the message of every log line captured so far.
+func (c *logCapture) Messages() []string {
+	var messages []string
+	for line := range strings.SplitSeq(c.String(), "\n") {
+		var entry struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Message != "" {
+			messages = append(messages, entry.Message)
+		}
+	}
+	return messages
+}
+
+// captureLogs sends the agent's log output to the returned capture until the spec ends.
+func captureLogs() *logCapture {
+	capture := &logCapture{}
+	previous := *log.GetLogger()
+	logger := log.GetLogger().Output(capture)
+	log.SetLogger(&logger)
+	DeferCleanup(func() { log.SetLogger(&previous) })
+	return capture
+}
+
+// closedPortURL returns the base URL of a local port that nothing listens on, so a request to it
+// fails at dial time.
+func closedPortURL() string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	Expect(err).ToNot(HaveOccurred())
+	address := listener.Addr().String()
+	Expect(listener.Close()).To(Succeed())
+	return "http://" + address
+}
+
+// A presigned URL carries its credentials in the query, and net/http prints the whole request URL
+// in the error of a failed request.
+var _ = Describe("request errors in the logs", func() {
+	const presignedQuery = "X-Amz-Credential=AKIDEXAMPLE&X-Amz-Signature=secret&X-Amz-Security-Token=secret"
+
+	It("doWithRetry logs a failed request without the query of its URL", func() {
+		recordBackoff()
+		logs := captureLogs()
+		base := closedPortURL()
+		request, err := http.NewRequest(http.MethodPut, base+"/bucket/obj?"+presignedQuery, nil)
+		Expect(err).ToNot(HaveOccurred())
+
+		_, err = ApptioClient{client: &http.Client{}, maxRetries: 2}.Do(request, "uploading sample")
+
+		Expect(err).To(MatchError("failed to complete request after maximum retries"))
+		Expect(logs.String()).ToNot(ContainSubstring("secret"))
+		Expect(logs.String()).ToNot(ContainSubstring("X-Amz"))
+		// the failure is still reported, with the host and path
+		Expect(logs.Messages()).To(ContainElement(
+			HavePrefix(`HTTPS request failed with error: Put "` + base + `/bucket/obj": dial tcp`)))
+	})
+
+	It("uploadProbe logs a failed request without the query of its URL", func() {
+		logs := captureLogs()
+		base := closedPortURL()
+		request, err := http.NewRequest(http.MethodPut, base+"/bucket/objtestUpload?"+presignedQuery, nil)
+		Expect(err).ToNot(HaveOccurred())
+		probe := uploadProbe{
+			client:           &http.Client{},
+			request:          request,
+			requestErrFormat: "request failed: %s",
+			statusFormat:     "attempt %d failed: %s",
+			exhaustedErr:     "probe exhausted",
+		}
+
+		Expect(probe.run()).To(MatchError("probe exhausted"))
+
+		Expect(logs.String()).ToNot(ContainSubstring("secret"))
+		Expect(logs.String()).ToNot(ContainSubstring("X-Amz"))
+		Expect(logs.Messages()).To(ContainElement(
+			HavePrefix(`request failed: Put "` + base + `/bucket/objtestUpload": dial tcp`)))
+	})
+
+	// The location comes from the Cloudability API. A control character in it makes net/url reject
+	// the URL, and the parse error prints the whole string.
+	Context("a presigned URL that does not parse", func() {
+		const malformed = "https://bucket.example.com/obj?" + presignedQuery + "\x7f"
+
+		expectRedacted := func(err error) {
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).ToNot(ContainSubstring("secret"))
+			Expect(err.Error()).ToNot(ContainSubstring("X-Amz"))
+			Expect(err.Error()).To(ContainSubstring(`parse "https://bucket.example.com/obj`))
+		}
+
+		ok := func(body io.Reader) *http.Response {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body)}
+		}
+
+		It("is not echoed by the sample upload", func() {
+			payload := UploadPayload{FilePath: "testdata/daemonsets.jsonl", UploadHash: "hash"}
+
+			expectRedacted(uploadPayloadToPresignedURL(&apptioMockClient{}, payload, malformed))
+		})
+
+		It("is not echoed by the metrics-collector connection test", func() {
+			service := &MetricsCollectorServiceImpl{
+				APIKey:  "key",
+				BaseURL: "https://metrics-collector.example.com/metricsample",
+				CldyUploadClient: &apptioMockClient{onDo: func(*http.Request) (*http.Response, error) {
+					body, err := json.Marshal(map[string]string{"location": malformed})
+					Expect(err).ToNot(HaveOccurred())
+					return ok(bytes.NewReader(body)), nil
+				}},
+			}
+
+			expectRedacted(service.testUpload())
+		})
+
+		It("is not echoed by the Cloudability connection test", func() {
+			service := &ApptioServiceImpl{
+				SecretManager:   NewKeyValueSecretManager("access", "key"),
+				EnvID:           "env-123",
+				FrontdoorURL:    "https://frontdoor.example.com",
+				CloudabilityURL: "https://api.example.com",
+				CldyUploadClient: &apptioMockClient{onDo: func(r *http.Request) (*http.Response, error) {
+					if strings.Contains(r.URL.Path, apikeyloginEndpoint) {
+						resp := ok(bytes.NewReader(nil))
+						resp.Header.Set("Apptio-Opentoken", "test-token")
+						resp.Header.Set("valid_till", "9999999999999")
+						return resp, nil
+					}
+					body, err := json.Marshal(map[string]any{"result": map[string]any{"location": malformed}})
+					Expect(err).ToNot(HaveOccurred())
+					return ok(bytes.NewReader(body)), nil
+				}},
+			}
+
+			expectRedacted(service.testUpload())
+		})
 	})
 })
