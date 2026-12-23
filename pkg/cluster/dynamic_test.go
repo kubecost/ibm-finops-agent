@@ -2,14 +2,21 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 	"github.com/aws/smithy-go/ptr"
 	"k8s.io/apimachinery/pkg/types"
+	"slices"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -202,6 +209,125 @@ var _ = Describe("Cache in dynamic informer factory", func() {
 		dcc.Shutdown()
 	})
 })
+
+var _ = Describe("GetTransformFunc", func() {
+	// fixture and the number of containers it holds, for each kind with a pod spec
+	trimEntries := []TableEntry{
+		Entry("Deployment (control)", _testTrimDeployment_, 2),
+		Entry("Job (control)", _testTrimJob_, 2),
+		Entry("DaemonSet (control)", _testTrimDaemonSet_, 2),
+		Entry("StatefulSet (control)", _testTrimStatefulSet_, 2),
+		Entry("ReplicaSet (control)", _testTrimReplicaSet_, 2),
+		Entry("ReplicationController", _testTrimReplicationController_, 3),
+		Entry("CronJob", _testTrimCronJob_, 3),
+		Entry("Pod with ephemeral containers", _testTrimPod_, 3),
+	}
+
+	DescribeTable("removes env from every container with parseMetricData disabled",
+		func(fixture runtime.Object, containers int) {
+			obj := toUnstructured(fixture)
+			Expect(fieldPaths(obj.Object, "env")).To(HaveLen(containers))
+
+			_, err := GetTransformFunc(false)(obj)
+			Expect(err).ShouldNot(HaveOccurred())
+
+			Expect(fieldPaths(obj.Object, "env")).To(BeEmpty())
+			// keep the containers, and the fields only removed with parseMetricData enabled
+			Expect(fieldPaths(obj.Object, "image")).To(HaveLen(containers))
+			Expect(fieldPaths(obj.Object, "command")).To(HaveLen(containers))
+		},
+		trimEntries,
+	)
+
+	DescribeTable("removes env and sanitized fields from every container with parseMetricData enabled",
+		func(fixture runtime.Object, containers int) {
+			obj := toUnstructured(fixture)
+			Expect(fieldPaths(obj.Object, "command")).To(HaveLen(containers))
+
+			_, err := GetTransformFunc(true)(obj)
+			Expect(err).ShouldNot(HaveOccurred())
+
+			Expect(fieldPaths(obj.Object, "env")).To(BeEmpty())
+			Expect(fieldPaths(obj.Object, "command")).To(BeEmpty())
+			Expect(fieldPaths(obj.Object, "image")).To(HaveLen(containers))
+		},
+		trimEntries,
+	)
+
+	It("removes DaemonSet spec.updateStrategy only with parseMetricData enabled", func() {
+		for _, parseMetricData := range []bool{false, true} {
+			obj := toUnstructured(_testTrimDaemonSet_)
+			_, err := GetTransformFunc(parseMetricData)(obj)
+			Expect(err).ShouldNot(HaveOccurred())
+
+			_, found, err := unstructured.NestedMap(obj.Object, "spec", "updateStrategy")
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(found).To(Equal(!parseMetricData), "spec.updateStrategy present with parseMetricData=%v", parseMetricData)
+			_, found, err = unstructured.NestedMap(obj.Object, "spec", "template")
+			Expect(err).ShouldNot(HaveOccurred())
+			Expect(found).To(BeTrue(), "spec.template present with parseMetricData=%v", parseMetricData)
+		}
+	})
+
+	It("keeps the CronJob spec with parseMetricData enabled", func() {
+		obj := toUnstructured(_testTrimCronJob_)
+		_, err := GetTransformFunc(true)(obj)
+		Expect(err).ShouldNot(HaveOccurred())
+
+		schedule, found, err := unstructured.NestedString(obj.Object, "spec", "schedule")
+		Expect(err).ShouldNot(HaveOccurred())
+		Expect(found).To(BeTrue())
+		Expect(schedule).To(Equal(_testTrimCronJob_.Spec.Schedule))
+	})
+
+	It("keys its trim and sanitize rules by kinds that client-go recognizes", func() {
+		for _, rules := range []map[schema.GroupVersionKind][]string{gvkToTrimPaths, gvkToSanitizePaths} {
+			for gvk := range rules {
+				if gvk == containerGVK {
+					// applied to each container, not to a resource
+					continue
+				}
+				Expect(scheme.Scheme.Recognizes(gvk)).To(BeTrue(), "%s is not a known kind", gvk)
+			}
+		}
+	})
+})
+
+// toUnstructured converts a typed fixture to the unstructured form the informers deliver, with the
+// apiVersion and kind that client-go registers for its type
+func toUnstructured(obj runtime.Object) *unstructured.Unstructured {
+	gvks, _, err := scheme.Scheme.ObjectKinds(obj)
+	Expect(err).ShouldNot(HaveOccurred())
+	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	Expect(err).ShouldNot(HaveOccurred())
+	u := &unstructured.Unstructured{Object: content}
+	u.SetGroupVersionKind(gvks[0])
+	return u
+}
+
+// fieldPaths returns the sorted paths of every field called name, at any depth of obj
+func fieldPaths(obj any, name string) []string {
+	var paths []string
+	var walk func(v any, path string)
+	walk = func(v any, path string) {
+		switch v := v.(type) {
+		case map[string]any:
+			for key, child := range v {
+				if key == name {
+					paths = append(paths, path+"."+key)
+				}
+				walk(child, path+"."+key)
+			}
+		case []any:
+			for i, child := range v {
+				walk(child, fmt.Sprintf("%s[%d]", path, i))
+			}
+		}
+	}
+	walk(obj, "")
+	slices.Sort(paths)
+	return paths
+}
 
 var _ = BeforeSuite(func() {
 	By("bootstrapping test environment")
@@ -413,5 +539,74 @@ var (
 				},
 			},
 		},
+	}
+)
+
+// fixtures for GetTransformFunc, one for each kind with a pod spec. Every container sets command
+// and env
+var (
+	_testTrimImage_   = "test-trim-image"
+	_testTrimCommand_ = []string{"/fake/command"}
+	_testTrimEnv_     = []corev1.EnvVar{
+		{Name: "key", Value: "value"},
+		{Name: "key2", Value: "value2"},
+	}
+	// containers and init containers: what pod templates hold
+	_testTrimTemplate_ = corev1.PodTemplateSpec{
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{
+				{Name: "test-trim-container", Image: _testTrimImage_, Command: _testTrimCommand_, Env: _testTrimEnv_},
+			},
+			InitContainers: []corev1.Container{
+				{Name: "test-trim-init-container", Image: _testTrimImage_, Command: _testTrimCommand_, Env: _testTrimEnv_},
+			},
+		},
+	}
+	// plus an ephemeral container. The API server only accepts these on pods, but the pod template
+	// paths are cleaned for them too
+	_testTrimTemplateWithEphemeral_ = corev1.PodTemplateSpec{
+		Spec: corev1.PodSpec{
+			Containers:     _testTrimTemplate_.Spec.Containers,
+			InitContainers: _testTrimTemplate_.Spec.InitContainers,
+			EphemeralContainers: []corev1.EphemeralContainer{
+				{Name: "test-trim-ephemeral-container", Image: _testTrimImage_, Command: _testTrimCommand_, Env: _testTrimEnv_},
+			},
+		},
+	}
+
+	_testTrimPod_                   = &corev1.Pod{Name: "test-trim-pod", Spec: _testTrimTemplateWithEphemeral_.Spec}
+	_testTrimReplicationController_ = &corev1.ReplicationController{
+		Name: "test-trim-rc",
+		Spec: corev1.ReplicationControllerSpec{Template: &_testTrimTemplateWithEphemeral_},
+	}
+	_testTrimCronJob_ = &batchv1.CronJob{
+		Name: "test-trim-cronjob",
+		Spec: batchv1.CronJobSpec{
+			Schedule:    "* * * * *",
+			JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: _testTrimTemplateWithEphemeral_}},
+		},
+	}
+	_testTrimDeployment_ = &appsv1.Deployment{
+		Name: "test-trim-deploy",
+		Spec: appsv1.DeploymentSpec{Template: _testTrimTemplate_},
+	}
+	_testTrimJob_ = &batchv1.Job{
+		Name: "test-trim-job",
+		Spec: batchv1.JobSpec{Template: _testTrimTemplate_},
+	}
+	_testTrimDaemonSet_ = &appsv1.DaemonSet{
+		Name: "test-trim-ds",
+		Spec: appsv1.DaemonSetSpec{
+			UpdateStrategy: appsv1.DaemonSetUpdateStrategy{Type: appsv1.RollingUpdateDaemonSetStrategyType},
+			Template:       _testTrimTemplate_,
+		},
+	}
+	_testTrimStatefulSet_ = &appsv1.StatefulSet{
+		Name: "test-trim-sts",
+		Spec: appsv1.StatefulSetSpec{Template: _testTrimTemplate_},
+	}
+	_testTrimReplicaSet_ = &appsv1.ReplicaSet{
+		Name: "test-trim-rs",
+		Spec: appsv1.ReplicaSetSpec{Template: _testTrimTemplate_},
 	}
 )

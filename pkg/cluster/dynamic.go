@@ -65,7 +65,7 @@ var (
 		{Group: "apps", Version: "v1", Kind: "Deployment"}: {
 			"spec.progressDeadlineSeconds",
 		},
-		{Group: "apps", Version: "v1", Kind: "Daemonset"}: {
+		{Group: "apps", Version: "v1", Kind: "DaemonSet"}: {
 			"spec.updateStrategy",
 		},
 		{Group: "batch", Version: "v1", Kind: "Job"}: {
@@ -78,9 +78,8 @@ var (
 			"spec.completionMode",
 			"spec.suspend",
 		},
-		{Group: "batch", Version: "v1", Kind: "Cronjob"}: {
-			"spec",
-		},
+		// CronJob has no entry: its containers are cleaned through gvkToContainerPaths and the
+		// rest of its spec is kept
 		// custom gvk based on common nested k8s resources
 		{Version: "v1", Kind: "Container"}: {
 			"command",
@@ -127,6 +126,34 @@ var (
 	commonTrimPaths = []string{"metadata.managedFields"}
 
 	containerGVK = schema.GroupVersionKind{Version: "v1", Kind: "Container"}
+
+	// container lists to clean on each resource kind with a pod spec. Every container is trimmed
+	// by default, and sanitized as well if parseMetricsData is enabled
+	podContainerPaths = []string{
+		"spec.containers",
+		"spec.initContainers",
+		"spec.ephemeralContainers",
+	}
+	podTemplateContainerPaths = []string{
+		"spec.template.spec.containers",
+		"spec.template.spec.initContainers",
+		"spec.template.spec.ephemeralContainers",
+	}
+	cronJobContainerPaths = []string{
+		"spec.jobTemplate.spec.template.spec.containers",
+		"spec.jobTemplate.spec.template.spec.initContainers",
+		"spec.jobTemplate.spec.template.spec.ephemeralContainers",
+	}
+	gvkToContainerPaths = map[schema.GroupVersionKind][]string{
+		{Version: "v1", Kind: "Pod"}:                        podContainerPaths,
+		{Version: "v1", Kind: "ReplicationController"}:      podTemplateContainerPaths,
+		{Group: "apps", Version: "v1", Kind: "Deployment"}:  podTemplateContainerPaths,
+		{Group: "apps", Version: "v1", Kind: "DaemonSet"}:   podTemplateContainerPaths,
+		{Group: "apps", Version: "v1", Kind: "StatefulSet"}: podTemplateContainerPaths,
+		{Group: "apps", Version: "v1", Kind: "ReplicaSet"}:  podTemplateContainerPaths,
+		{Group: "batch", Version: "v1", Kind: "Job"}:        podTemplateContainerPaths,
+		{Group: "batch", Version: "v1", Kind: "CronJob"}:    cronJobContainerPaths,
+	}
 )
 
 // DynamicClusterCache is the implementation of ClusterCache with dynamic informers
@@ -218,9 +245,7 @@ func GetTransformFunc(parseMetricsData bool) func(resource any) (any, error) {
 func cleanResource(resource *unstructured.Unstructured, parseMetricsData bool) *unstructured.Unstructured {
 	gvk := resource.GetObjectKind().GroupVersionKind()
 	// for resources with containers separate container cleaning needs to be done
-	if gvk.Group == "apps" || gvk.Kind == "Pod" || gvk.Kind == "Job" {
-		cleanContainers(resource, gvk, parseMetricsData)
-	}
+	cleanContainers(resource, gvkToContainerPaths[gvk], parseMetricsData)
 	// remove fields (if any) that are specific to the resource
 	cleanResourceFieldsFromPath(resource, gvkToTrimPaths[gvk])
 	// remove common fields for all resources
@@ -246,15 +271,7 @@ func cleanResourceFieldsFromPath(resource *unstructured.Unstructured, paths []st
 	}
 }
 
-func cleanContainers(resource *unstructured.Unstructured, gvk schema.GroupVersionKind, parseMetricsData bool) {
-	var pathsToContainers []string
-	if gvk.Kind == "Pod" {
-		pathsToContainers = []string{"spec.containers", "spec.initContainers"}
-	} else {
-		// Deployment, DaemonSet, ReplicaSet, ReplicationController, & Job
-		pathsToContainers = []string{"spec.template.spec.containers", "spec.template.spec.initContainers"}
-	}
-
+func cleanContainers(resource *unstructured.Unstructured, pathsToContainers []string, parseMetricsData bool) {
 	for _, path := range pathsToContainers {
 		containersUnstructured, found, err := unstructured.NestedFieldNoCopy(resource.Object, strings.Split(path, ".")...)
 		// some kubernetes resources will not have initContainers, we can just skip if so
