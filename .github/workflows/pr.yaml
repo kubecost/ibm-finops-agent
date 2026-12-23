@@ -126,6 +126,54 @@ jobs:
             version=${{ steps.meta.outputs.version }}
             commit=${{ github.sha }}
 
+  # Runs govulncheck on the agent's code. The job fails only when the agent calls a function that a Go
+  # advisory covers, which is govulncheck's own exit status (printed as "exit status 3"). Advisories in
+  # packages the agent imports but never calls, or in modules it requires but never imports, are
+  # printed and do not fail the job. That is the intended gate: those findings give a pull request
+  # nothing to fix, and some have no fixed version at all.
+  # The job fails on any branch whose go.mod and golang.org/x/net are behind the fixed releases, so
+  # a bump of both has to merge before this job does.
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Tests go-security-update.sh, the script that applies the fixes this job asks for. It runs
+      # against stub curl and go commands, so it needs neither the network nor Go, and takes a few
+      # seconds. It runs here, not in its own job, so no extra required check has to be added.
+      - name: Test the Go security update script
+        run: .github/scripts/test-go-security-update.sh
+
+      # Not "stable" like the jobs above: go.mod's version is the one the image is built with.
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # No cache: this job is a gate, so it uses nothing restored from an earlier run.
+          cache: false
+
+      # govulncheck checks the standard library of the Go that runs it, so run it on exactly the
+      # go.mod version. Without GOTOOLCHAIN, a newer Go on the runner would check a newer standard
+      # library than the image is built with, and advisories fixed only there would be hidden.
+      # Peak memory is about 6 GB and the run takes about 30 s when an affected package is imported
+      # (about 5 s otherwise). ubuntu-latest has 16 GB.
+      # The version is pinned. go-security-update.sh uses @latest on purpose, because it runs on the
+      # newest Go, which an older govulncheck may not support. Raise this pin when this job has to
+      # check a Go release that the pinned version does not support.
+      - name: govulncheck
+        env:
+          GOVULNCHECK_VERSION: v1.8.0
+        run: |
+          GOTOOLCHAIN="go$(awk '$1 == "go" { print $2 }' go.mod)"
+          export GOTOOLCHAIN
+          go run "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION" ./...
+
   e2e-test:
     needs: build-and-test
     runs-on: ubuntu-latest

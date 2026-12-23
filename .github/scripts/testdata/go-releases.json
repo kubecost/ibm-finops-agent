@@ -1,0 +1,6 @@
+[
+  {"version": "go1.28rc1", "stable": false},
+  {"version": "go1.27.5", "stable": true},
+  {"version": "go1.27.4", "stable": true},
+  {"version": "go1.26.12", "stable": true}
+]

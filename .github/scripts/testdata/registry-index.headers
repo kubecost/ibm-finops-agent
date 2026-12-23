@@ -1,0 +1,7 @@
+HTTP/2 200 
+content-type: application/vnd.oci.image.index.v1+json
+content-length: 10293
+docker-content-digest: sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa
+docker-distribution-api-version: registry/2.0
+etag: "sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa"
+strict-transport-security: max-age=31536000
