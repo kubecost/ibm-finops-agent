@@ -18,6 +18,10 @@
 # This workflow works in for repository (public or private, any organization): it runs the public ECR image directly
 # Copy to .github/workflows/pr-agent.yml in the consuming repository
 #
+# Changes in this copy that the template needs too: the image pinned by digest, the allowlist of
+# variables forwarded to the container, and the separate record_review job that holds statuses: write.
+# .github/scripts/check-pr-agent.sh fails when a later copy of the template drops them.
+#
 # scripts/aws-add-pr-agent-iam-role-for-repo.sh creates the IAM trust for one repository and sets the
 # variables below on it from your shell (.env-template).
 #
@@ -90,6 +94,8 @@ jobs:
     # - A workflow_run completion queues behind that run instead of cancelling it, so another
     #   workflow finishing cannot interrupt an active review.
     # - The next candidate evaluates head SHA and commit status only after it acquires this group.
+    #   record_review writes that status after this job ends, so a candidate that starts at once can
+    #   read the status a few seconds before it exists and review the same head again.
     # Manual slash-command runs use a unique group (run_id) so they never cancel each other.
     concurrency:
       group: >-
@@ -100,15 +106,20 @@ jobs:
     outputs:
       agent-version: ${{ steps.pragent.outputs.agent-version }}
       reason: ${{ steps.preflight.outputs.reason }}
+      # Read by record_review, which writes the commit status because this job's token cannot.
+      agent-outcome: ${{ steps.pragent.outcome }}
+      head-sha: ${{ steps.preflight.outputs.sha }}
+      review-status: ${{ steps.preflight.outputs.status }}
     # GITHUB_TOKEN needs to read the PR and post comments. id-token is required for AWS OIDC.
-    # statuses: write records a successful automatic review on the head commit (used for deduping).
+    # statuses: read lets the preflight step see the status that record_review writes (used for
+    # deduping). This job has no statuses: write, so the container's token cannot set commit statuses.
     permissions:
       actions: read
       contents: read
       id-token: write
       issues: write
       pull-requests: write
-      statuses: write
+      statuses: read
     steps:
       - name: Check latest head, workflow completion, and previous review
         id: preflight
@@ -279,9 +290,12 @@ jobs:
 
       # Run the container like a Docker action: mount the workspace and runner temp at their host
       # paths so GITHUB_EVENT_PATH, GITHUB_OUTPUT, and GITHUB_STEP_SUMMARY resolve unchanged, and
-      # forward the step environment by name (values never appear on the docker command line).
-      # To pin by digest instead of tag, use public.ecr.aws/u8u5i0e2/kc-pr-agent@sha256:<digest>
-      # (see SECURITY.md).
+      # forward an allowlist of the step environment by name (values never appear on the docker
+      # command line). The rest of the runner environment, including its ACTIONS_* variables, stays
+      # on the host. The image is pinned by digest (see SECURITY.md). To move to a new release, resolve
+      # its digest with `crane digest public.ecr.aws/u8u5i0e2/kc-pr-agent:<tag>` and update
+      # PR_AGENT_IMAGE here and ACTION_REF in the report job. .github/scripts/check-pr-agent.sh
+      # checks this step.
       - name: PR Agent action step
         id: pragent
         if: steps.head.outputs.run == 'true'
@@ -291,22 +305,25 @@ jobs:
           import subprocess
           import sys
 
-          # Runner / host paths that must not be inherited into the container.
-          skip = {
-              "PATH", "HOME", "PWD", "OLDPWD", "SHLVL", "_", "HOSTNAME", "LD_LIBRARY_PATH", "PKG_CONFIG_PATH",
-              "pythonLocation", "PR_AGENT_IMAGE",
-          }
+          # Names forwarded to the container; nothing else in the environment is. GITHUB_* covers
+          # GITHUB_TOKEN and the event, output and summary files; AWS_* the session credentials from
+          # the AWS step; CONFIG__*, OTEL__* and PR_DESCRIPTION__* the settings in this step's env.
+          # When the step's env gains a name that no prefix covers, add the prefix here.
+          prefixes = ("GITHUB_", "AWS_", "CONFIG__", "OTEL__", "PR_DESCRIPTION__")
+          # Runner file commands that change later steps. The image is given the event, output and
+          # summary files (named in the comment above this step), not these.
+          withheld = {"GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE"}
           workspace = os.environ["GITHUB_WORKSPACE"]
           temp = os.environ["RUNNER_TEMP"]
           cmd = ["docker", "run", "--rm", "--workdir", workspace, "-v", f"{workspace}:{workspace}", "-v", f"{temp}:{temp}"]
           for name in sorted(os.environ):
-              if name not in skip and not (name.startswith("Python") and name.endswith("_ROOT_DIR")):
+              if name.startswith(prefixes) and name not in withheld:
                   cmd += ["-e", name]
           cmd.append(os.environ["PR_AGENT_IMAGE"])
           sys.exit(subprocess.call(cmd))
         env:
           # NO_AUTO_UPDATE
-          PR_AGENT_IMAGE: public.ecr.aws/u8u5i0e2/kc-pr-agent:v0.47
+          PR_AGENT_IMAGE: public.ecr.aws/u8u5i0e2/kc-pr-agent@sha256:4faacd918c228d0f6f4c2b1494b44d0f51108ac989824ad0dc267c205737a5e7 # v0.47 (index: linux/amd64, linux/arm64)
           GITHUB_ACTION_CONFIG__WORKFLOW_SUMMARY_SHOW_DETAILED_OUTPUT: "true"
           GITHUB_ACTION_CONFIG__WORKFLOW_SUMMARY_SHOW_COST: "true"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -360,14 +377,27 @@ jobs:
           # AUTO_IMPROVE → /improve (inline code suggestions on the PR).
           GITHUB_ACTION_CONFIG.AUTO_IMPROVE: true
 
-      # Record success only after the agent exits cleanly so a failed review can be retried by
-      # re-running this job (the status is what preflight uses to skip duplicate automatic runs).
+  # Record success only after the agent exits cleanly so a failed review can be retried by re-running
+  # pr_agent_job (the status is what preflight uses to skip duplicate automatic runs). This job holds
+  # statuses: write so that pr_agent_job, which runs the container, does not. It runs under the same
+  # condition the step had there: an automatic run whose agent step succeeded.
+  record_review:
+    name: Record completed automatic review
+    needs: pr_agent_job
+    if: >-
+      github.event_name != 'issue_comment' && needs.pr_agent_job.result == 'success' &&
+      needs.pr_agent_job.outputs.agent-outcome == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Writes one commit status. It checks out nothing and runs no container.
+    permissions:
+      statuses: write # createCommitStatus on the reviewed head commit
+    steps:
       - name: Record completed automatic review
-        if: github.event_name != 'issue_comment' && steps.pragent.outcome == 'success'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          HEAD_SHA: ${{ steps.preflight.outputs.sha }}
-          REVIEW_STATUS: ${{ steps.preflight.outputs.status }}
+          HEAD_SHA: ${{ needs.pr_agent_job.outputs.head-sha }}
+          REVIEW_STATUS: ${{ needs.pr_agent_job.outputs.review-status }}
         with:
           script: |
             const server = process.env.GITHUB_SERVER_URL;
@@ -399,7 +429,7 @@ jobs:
           AGENT_RESULT: ${{ needs.pr_agent_job.result }}
           AGENT_VERSION: ${{ needs.pr_agent_job.outputs.agent-version }}
           # NO_AUTO_UPDATE
-          ACTION_REF: public.ecr.aws/u8u5i0e2/kc-pr-agent:v0.47
+          ACTION_REF: public.ecr.aws/u8u5i0e2/kc-pr-agent@sha256:4faacd918c228d0f6f4c2b1494b44d0f51108ac989824ad0dc267c205737a5e7 # v0.47
         with:
           script: |
             const escape = value => String(value).replace(/[&<>"]/g, c =>
