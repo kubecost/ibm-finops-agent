@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"strings"
 
 	"github.com/ibm/finops-agent/pkg/cluster"
 	. "github.com/onsi/ginkgo/v2"
@@ -17,6 +18,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 
 	"k8s.io/client-go/rest"
+	stats "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
 )
 
 var _ = Describe("Raw node data", func() {
@@ -41,7 +43,7 @@ var _ = Describe("Raw node data", func() {
 			data, err := summaryClient.GetNodeData()
 			Expect(err).ToNot(HaveOccurred())
 			Expect(len(data)).To(BeNumerically(">", 0))
-			Expect(data[0].Node.NodeName).Should(Equal("directnode"))
+			Expect(nodeNames(data)).To(ConsistOf("nodename1", "nodename2", "nodename3", "nodename4"))
 		})
 
 		It("can be downloaded through proxy and converted into stats summary data", func() {
@@ -50,7 +52,7 @@ var _ = Describe("Raw node data", func() {
 			data, err := summaryClient.GetNodeData()
 			Expect(err).ToNot(HaveOccurred())
 			Expect(len(data)).To(BeNumerically(">", 0))
-			Expect(data[0].Node.NodeName).Should(Equal("proxynode"))
+			Expect(nodeNames(data)).To(ConsistOf("nodename1", "nodename2", "nodename3", "nodename4"))
 		})
 
 		It("returns nothing and error list on failed http requests", func() {
@@ -121,6 +123,9 @@ type mockHTTPClient struct {
 	isDirect   bool
 	failDirect bool
 	failProxy  bool
+	// reportedNames sets the node name a kubelet reports, keyed by the name of the Node that was
+	// queried. A node that is not listed reports its own name, as a real kubelet does.
+	reportedNames map[string]string
 }
 
 func NewHTTPMockClient(c Client, isDirect bool, failDirect bool, failProxy bool) *mockHTTPClient {
@@ -134,6 +139,8 @@ func NewHTTPMockClient(c Client, isDirect bool, failDirect bool, failProxy bool)
 func (m *mockHTTPClient) Do(request *http.Request) (*http.Response, error) {
 	proxyData, _ := os.ReadFile("testdata/summary-proxynode.json")
 	directData, _ := os.ReadFile("testdata/summary-directnode.json")
+	proxyData = m.reportedAs(request, proxyData)
+	directData = m.reportedAs(request, directData)
 
 	if m.isDirect {
 		if !m.failDirect {
@@ -152,6 +159,54 @@ func (m *mockHTTPClient) Do(request *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 	}
+}
+
+// reportedAs returns the summary fixture as the kubelet of the node named in the request would
+// report it: under that node's own name unless reportedNames says otherwise.
+func (m *mockHTTPClient) reportedAs(request *http.Request, fixture []byte) []byte {
+	queried := queriedNodeName(request)
+	name, overridden := m.reportedNames[queried]
+	if !overridden {
+		name = queried
+	}
+	var summary stats.Summary
+	if err := json.Unmarshal(fixture, &summary); err != nil {
+		return fixture
+	}
+	summary.Node.NodeName = name
+	reported, err := json.Marshal(summary)
+	if err != nil {
+		return fixture
+	}
+	return reported
+}
+
+// queriedNodeName returns the name of the Node a stats request is addressed to: the node in the
+// path of a request through the API server proxy, or the node with the address a direct request
+// dials.
+func queriedNodeName(request *http.Request) string {
+	segments := strings.Split(request.URL.Path, "/")
+	for i, segment := range segments[:len(segments)-1] {
+		if segment == "nodes" {
+			return segments[i+1]
+		}
+	}
+	nodes, _ := loadNodes()
+	for _, n := range nodes {
+		if ip, _, err := NodeAddress(n); err == nil && ip == request.URL.Hostname() {
+			return n.Name
+		}
+	}
+	return ""
+}
+
+// nodeNames returns the node name inside each summary.
+func nodeNames(summaries []*stats.Summary) []string {
+	names := make([]string, 0, len(summaries))
+	for _, summary := range summaries {
+		names = append(names, summary.Node.NodeName)
+	}
+	return names
 }
 
 func loadNodes() ([]*v1.Node, error) {
