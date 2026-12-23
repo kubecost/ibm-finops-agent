@@ -40,7 +40,7 @@ type CldyUploader struct {
 	sampleSet       *set
 	uploadSet       *set
 	stop            chan struct{}
-	clusterID       string
+	clusterID       atomic.Pointer[string] // set by the emitter's Init, read by the upload goroutine
 	agentVersion    string
 	UploadPathDir   string
 	StorageServices []StorageService
@@ -200,7 +200,15 @@ func (cu *CldyUploader) RemoveSample(sample string) {
 }
 
 func (cu *CldyUploader) SetClusterID(id string) {
-	cu.clusterID = id
+	cu.clusterID.Store(&id)
+}
+
+// getClusterID returns the cluster ID, or an empty string until SetClusterID has been called.
+func (cu *CldyUploader) getClusterID() string {
+	if id := cu.clusterID.Load(); id != nil {
+		return *id
+	}
+	return ""
 }
 
 // LastUploadAttempt returns the time of the most recent upload-loop tick
@@ -445,6 +453,14 @@ func (cu *CldyUploader) uploadLoop() {
 			if cu.sampleSet.length() == 0 {
 				continue
 			}
+			// the payload's file name, tar paths and ClusterUID all carry the cluster ID, so nothing is built
+			// or sent until the emitter's Init has set it. This is checked before the attempt time is stored: a
+			// skipped tick is not an upload attempt, and LastUploadAttempt staying zero keeps the startup grace
+			// in the emitter's Healthy() instead of recording an attempt that never happened.
+			if cu.getClusterID() == "" {
+				log.Warnf("Not uploading %d queued sample(s) yet: the cluster ID is not known", cu.sampleSet.length())
+				continue
+			}
 			cu.lastUploadAttemptNano.Store(time.Now().UTC().UnixNano())
 			path, err := cu.ConstructPayload(time.Now().UTC())
 			if err != nil {
@@ -475,7 +491,7 @@ func (cu *CldyUploader) ConstructPayload(sampleTime time.Time) (path string, rer
 		cu.UploadPathDir,
 		fmt.Sprintf(
 			"%s_%s.tgz",
-			cu.clusterID,
+			cu.getClusterID(),
 			sampleTime.Format("2006-01-02-15-04-05"),
 		),
 	)
@@ -553,7 +569,7 @@ func (cu *CldyUploader) UploadData(path string) error {
 		return err
 	}
 	payload := UploadPayload{
-		ClusterUID:   cu.clusterID,
+		ClusterUID:   cu.getClusterID(),
 		FileName:     fileName,
 		AgentVersion: cu.agentVersion,
 		UploadHash:   hash,
@@ -619,7 +635,7 @@ func (cu *CldyUploader) createTGZ(writer io.Writer, srcs ...*os.File) (rerr erro
 
 			// if not a directory update the name to correctly reflect the desired destination when untaring
 			if !fileInfo.Mode().IsDir() {
-				header.Name = filepath.Join(filepath.Base(src.Name()), cu.clusterID, strings.TrimPrefix(file, src.Name()))
+				header.Name = filepath.Join(filepath.Base(src.Name()), cu.getClusterID(), strings.TrimPrefix(file, src.Name()))
 			}
 			// write the header
 			if err := tw.WriteHeader(header); err != nil {

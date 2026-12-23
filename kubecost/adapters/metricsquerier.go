@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -107,6 +108,10 @@ type MetricsQuerierAdapter struct {
 
 // NewMetricsQuerierAdapter creates a new
 func NewMetricsQuerierAdapter(summary *emitter.MetricsSummary) *MetricsQuerierAdapter {
+	if summary == nil {
+		summary = &emitter.MetricsSummary{}
+	}
+
 	return &MetricsQuerierAdapter{
 		tenMinuteResolution: NewMetricsResolution(10*time.Minute, summary.Minutely),
 		hourlyResolution:    NewMetricsResolution(time.Hour, summary.Hourly),
@@ -115,7 +120,13 @@ func NewMetricsQuerierAdapter(summary *emitter.MetricsSummary) *MetricsQuerierAd
 }
 
 // Update refreshes the `MetricsSummary` data driving the adapter.
+//
+// A nil summary means metrics were not collected, so the snapshots already held are kept.
 func (mqa *MetricsQuerierAdapter) Update(summary *emitter.MetricsSummary) {
+	if summary == nil {
+		return
+	}
+
 	mqa.lock.Lock()
 	defer mqa.lock.Unlock()
 
@@ -170,7 +181,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVCBytesUsedAverage(start, end time.Time)
 		return newErrorResult(source.DecodePVCUIDValueResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVCBytesUsedAvg)
+	return futureFrom(snapshot.PVCBytesUsedAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVCBytesUsedMax(start, end time.Time) *source.Future[source.PVCUIDValueResult] {
@@ -182,7 +193,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVCBytesUsedMax(start, end time.Time) *so
 		return newErrorResult(source.DecodePVCUIDValueResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVCBytesUsedMax)
+	return futureFrom(snapshot.PVCBytesUsedMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryKMPVInfo(start, end time.Time) *source.Future[source.PVInfoResult] {
@@ -194,7 +205,7 @@ func (mqa *MetricsQuerierAdapter) QueryKMPVInfo(start, end time.Time) *source.Fu
 		return newErrorResult(source.DecodePVInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.KMPVInfo)
+	return futureFrom(snapshot.KMPVInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVActiveMinutes(start, end time.Time) *source.Future[source.PVActiveMinutesResult] {
@@ -206,7 +217,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVActiveMinutes(start, end time.Time) *so
 		return newErrorResult(source.DecodePVActiveMinutesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVActiveMinutes)
+	return futureFrom(snapshot.PVActiveMinutes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVUsedAverage(start, end time.Time) *source.Future[source.PVUsedAvgResult] {
@@ -218,7 +229,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVUsedAverage(start, end time.Time) *sour
 		return newErrorResult(source.DecodePVUsedAvgResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVUsedAverage)
+	return futureFrom(snapshot.PVUsedAverage)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVUsedMax(start, end time.Time) *source.Future[source.PVUsedMaxResult] {
@@ -230,7 +241,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVUsedMax(start, end time.Time) *source.F
 		return newErrorResult(source.DecodePVUsedMaxResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVUsedMax)
+	return futureFrom(snapshot.PVUsedMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryLocalStorageActiveMinutes(start, end time.Time) *source.Future[source.LocalStorageActiveMinutesResult] {
@@ -242,7 +253,7 @@ func (mqa *MetricsQuerierAdapter) QueryLocalStorageActiveMinutes(start, end time
 		return newErrorResult(source.DecodeLocalStorageActiveMinutesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.LocalStorageActiveMinutes)
+	return futureFrom(snapshot.LocalStorageActiveMinutes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryLocalStorageUsedAvg(start, end time.Time) *source.Future[source.LocalStorageUsedAvgResult] {
@@ -254,7 +265,7 @@ func (mqa *MetricsQuerierAdapter) QueryLocalStorageUsedAvg(start, end time.Time)
 		return newErrorResult(source.DecodeLocalStorageUsedAvgResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.LocalStorageUsedAvg)
+	return futureFrom(snapshot.LocalStorageUsedAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryLocalStorageUsedMax(start, end time.Time) *source.Future[source.LocalStorageUsedMaxResult] {
@@ -266,7 +277,7 @@ func (mqa *MetricsQuerierAdapter) QueryLocalStorageUsedMax(start, end time.Time)
 		return newErrorResult(source.DecodeLocalStorageUsedMaxResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.LocalStorageUsedMax)
+	return futureFrom(snapshot.LocalStorageUsedMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryLocalStorageBytes(start, end time.Time) *source.Future[source.LocalStorageBytesResult] {
@@ -278,7 +289,7 @@ func (mqa *MetricsQuerierAdapter) QueryLocalStorageBytes(start, end time.Time) *
 		return newErrorResult(source.DecodeLocalStorageBytesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.LocalStorageBytes)
+	return futureFrom(snapshot.LocalStorageBytes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryKMLocalStorageUsedAvg(start, end time.Time) *source.Future[source.NodeUIDValueResult] {
@@ -290,7 +301,7 @@ func (mqa *MetricsQuerierAdapter) QueryKMLocalStorageUsedAvg(start, end time.Tim
 		return newErrorResult(source.DecodeNodeUIDValueResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.KMLocalStorageUsedAvg)
+	return futureFrom(snapshot.KMLocalStorageUsedAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryKMLocalStorageUsedMax(start, end time.Time) *source.Future[source.NodeUIDValueResult] {
@@ -302,7 +313,7 @@ func (mqa *MetricsQuerierAdapter) QueryKMLocalStorageUsedMax(start, end time.Tim
 		return newErrorResult(source.DecodeNodeUIDValueResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.KMLocalStorageUsedMax)
+	return futureFrom(snapshot.KMLocalStorageUsedMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryKMLocalStorageBytes(start, end time.Time) *source.Future[source.UIDValueResult] {
@@ -314,7 +325,7 @@ func (mqa *MetricsQuerierAdapter) QueryKMLocalStorageBytes(start, end time.Time)
 		return newErrorResult(source.DecodeUIDValueResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.KMLocalStorageBytes)
+	return futureFrom(snapshot.KMLocalStorageBytes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeActiveMinutes(start, end time.Time) *source.Future[source.NodeActiveMinutesResult] {
@@ -326,7 +337,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeActiveMinutes(start, end time.Time) *
 		return newErrorResult(source.DecodeNodeActiveMinutesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeActiveMinutes)
+	return futureFrom(snapshot.NodeActiveMinutes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeCPUCoresCapacity(start, end time.Time) *source.Future[source.NodeCPUCoresCapacityResult] {
@@ -338,7 +349,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeCPUCoresCapacity(start, end time.Time
 		return newErrorResult(source.DecodeNodeCPUCoresCapacityResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeCPUCoresCapacity)
+	return futureFrom(snapshot.NodeCPUCoresCapacity)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeCPUCoresAllocatable(start, end time.Time) *source.Future[source.NodeCPUCoresAllocatableResult] {
@@ -350,7 +361,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeCPUCoresAllocatable(start, end time.T
 		return newErrorResult(source.DecodeNodeCPUCoresAllocatableResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeCPUCoresAllocatable)
+	return futureFrom(snapshot.NodeCPUCoresAllocatable)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeRAMBytesCapacity(start, end time.Time) *source.Future[source.NodeRAMBytesCapacityResult] {
@@ -362,7 +373,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeRAMBytesCapacity(start, end time.Time
 		return newErrorResult(source.DecodeNodeRAMBytesCapacityResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeRAMBytesCapacity)
+	return futureFrom(snapshot.NodeRAMBytesCapacity)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeRAMBytesAllocatable(start, end time.Time) *source.Future[source.NodeRAMBytesAllocatableResult] {
@@ -374,7 +385,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeRAMBytesAllocatable(start, end time.T
 		return newErrorResult(source.DecodeNodeRAMBytesAllocatableResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeRAMBytesAllocatable)
+	return futureFrom(snapshot.NodeRAMBytesAllocatable)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeGPUCount(start, end time.Time) *source.Future[source.NodeGPUCountResult] {
@@ -386,7 +397,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeGPUCount(start, end time.Time) *sourc
 		return newErrorResult(source.DecodeNodeGPUCountResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeGPUCount)
+	return futureFrom(snapshot.NodeGPUCount)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeCPUModeTotal(start, end time.Time) *source.Future[source.NodeCPUModeTotalResult] {
@@ -398,7 +409,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeCPUModeTotal(start, end time.Time) *s
 		return newErrorResult(source.DecodeNodeCPUModeTotalResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeCPUModeTotal)
+	return futureFrom(snapshot.NodeCPUModeTotal)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeIsSpot(start, end time.Time) *source.Future[source.NodeIsSpotResult] {
@@ -410,7 +421,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeIsSpot(start, end time.Time) *source.
 		return newErrorResult(source.DecodeNodeIsSpotResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeIsSpot)
+	return futureFrom(snapshot.NodeIsSpot)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeRAMSystemPercent(start, end time.Time) *source.Future[source.NodeRAMSystemPercentResult] {
@@ -422,7 +433,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeRAMSystemPercent(start, end time.Time
 		return newErrorResult(source.DecodeNodeRAMSystemPercentResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeRAMSystemPercent)
+	return futureFrom(snapshot.NodeRAMSystemPercent)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeRAMUserPercent(start, end time.Time) *source.Future[source.NodeRAMUserPercentResult] {
@@ -434,7 +445,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeRAMUserPercent(start, end time.Time) 
 		return newErrorResult(source.DecodeNodeRAMUserPercentResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeRAMUserPercent)
+	return futureFrom(snapshot.NodeRAMUserPercent)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryLBActiveMinutes(start, end time.Time) *source.Future[source.LBActiveMinutesResult] {
@@ -446,7 +457,7 @@ func (mqa *MetricsQuerierAdapter) QueryLBActiveMinutes(start, end time.Time) *so
 		return newErrorResult(source.DecodeLBActiveMinutesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.LBActiveMinutes)
+	return futureFrom(snapshot.LBActiveMinutes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryLBPricePerHr(start, end time.Time) *source.Future[source.LBPricePerHrResult] {
@@ -458,7 +469,7 @@ func (mqa *MetricsQuerierAdapter) QueryLBPricePerHr(start, end time.Time) *sourc
 		return newErrorResult(source.DecodeLBPricePerHrResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.LBPricePerHr)
+	return futureFrom(snapshot.LBPricePerHr)
 }
 func (mqa *MetricsQuerierAdapter) QueryClusterInfo(start, end time.Time) *source.Future[source.ClusterInfoResult] {
 	mqa.lock.RLock()
@@ -469,7 +480,7 @@ func (mqa *MetricsQuerierAdapter) QueryClusterInfo(start, end time.Time) *source
 		return newErrorResult(source.DecodeClusterInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ClusterInfo)
+	return futureFrom(snapshot.ClusterInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryClusterKubeModelVersion(start, end time.Time) *source.Future[source.ClusterKubeModelVersionResult] {
@@ -481,7 +492,7 @@ func (mqa *MetricsQuerierAdapter) QueryClusterKubeModelVersion(start, end time.T
 		return newErrorResult(source.DecodeClusterKubeModelVersionResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ClusterKubeModelVersion)
+	return futureFrom(snapshot.ClusterKubeModelVersion)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryClusterUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -493,7 +504,7 @@ func (mqa *MetricsQuerierAdapter) QueryClusterUptime(start, end time.Time) *sour
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ClusterUptime)
+	return futureFrom(snapshot.ClusterUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryClusterManagementDuration(start, end time.Time) *source.Future[source.ClusterManagementDurationResult] {
@@ -505,7 +516,7 @@ func (mqa *MetricsQuerierAdapter) QueryClusterManagementDuration(start, end time
 		return newErrorResult(source.DecodeClusterManagementDurationResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ClusterManagementDuration)
+	return futureFrom(snapshot.ClusterManagementDuration)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryClusterManagementPricePerHr(start, end time.Time) *source.Future[source.ClusterManagementPricePerHrResult] {
@@ -517,7 +528,7 @@ func (mqa *MetricsQuerierAdapter) QueryClusterManagementPricePerHr(start, end ti
 		return newErrorResult(source.DecodeClusterManagementPricePerHrResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ClusterManagementPricePerHr)
+	return futureFrom(snapshot.ClusterManagementPricePerHr)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPods(start, end time.Time) *source.Future[source.PodsResult] {
@@ -529,7 +540,7 @@ func (mqa *MetricsQuerierAdapter) QueryPods(start, end time.Time) *source.Future
 		return newErrorResult(source.DecodePodsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.Pods)
+	return futureFrom(snapshot.Pods)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodsUID(start, end time.Time) *source.Future[source.PodsResult] {
@@ -541,7 +552,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodsUID(start, end time.Time) *source.Fut
 		return newErrorResult(source.DecodePodsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodsUID)
+	return futureFrom(snapshot.PodsUID)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodInfo(start, end time.Time) *source.Future[source.PodInfoResult] {
@@ -553,7 +564,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodInfo(start, end time.Time) *source.Fut
 		return newErrorResult(source.DecodePodInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodInfo)
+	return futureFrom(snapshot.PodInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -565,7 +576,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodUptime(start, end time.Time) *source.F
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodUptime)
+	return futureFrom(snapshot.PodUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodOwners(start, end time.Time) *source.Future[source.OwnerResult] {
@@ -577,7 +588,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodOwners(start, end time.Time) *source.F
 		return newErrorResult(source.DecodeOwnerResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodOwners)
+	return futureFrom(snapshot.PodOwners)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodPVCVolumes(start, end time.Time) *source.Future[source.PodPVCVolumeResult] {
@@ -589,7 +600,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodPVCVolumes(start, end time.Time) *sour
 		return newErrorResult(source.DecodePodPVCVolumeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodPVCVolumes)
+	return futureFrom(snapshot.PodPVCVolumes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodNetworkEgressBytes(start, end time.Time) *source.Future[source.PodNetworkBytesResult] {
@@ -601,7 +612,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodNetworkEgressBytes(start, end time.Tim
 		return newErrorResult(source.DecodePodNetworkBytesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodNetworkEgressBytes)
+	return futureFrom(snapshot.PodNetworkEgressBytes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodNetworkIngressBytes(start, end time.Time) *source.Future[source.PodNetworkBytesResult] {
@@ -613,7 +624,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodNetworkIngressBytes(start, end time.Ti
 		return newErrorResult(source.DecodePodNetworkBytesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodNetworkIngressBytes)
+	return futureFrom(snapshot.PodNetworkIngressBytes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryContainerUptime(start, end time.Time) *source.Future[source.ContainerUptimeResult] {
@@ -625,7 +636,7 @@ func (mqa *MetricsQuerierAdapter) QueryContainerUptime(start, end time.Time) *so
 		return newErrorResult(source.DecodeContainerUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ContainerUptime)
+	return futureFrom(snapshot.ContainerUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryContainerResourceRequests(start, end time.Time) *source.Future[source.ContainerResourceResult] {
@@ -637,7 +648,7 @@ func (mqa *MetricsQuerierAdapter) QueryContainerResourceRequests(start, end time
 		return newErrorResult(source.DecodeContainerResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ContainerResourceRequests)
+	return futureFrom(snapshot.ContainerResourceRequests)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryContainerResourceLimits(start, end time.Time) *source.Future[source.ContainerResourceResult] {
@@ -649,7 +660,7 @@ func (mqa *MetricsQuerierAdapter) QueryContainerResourceLimits(start, end time.T
 		return newErrorResult(source.DecodeContainerResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ContainerResourceLimits)
+	return futureFrom(snapshot.ContainerResourceLimits)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryRAMBytesAllocated(start, end time.Time) *source.Future[source.RAMBytesAllocatedResult] {
@@ -661,7 +672,7 @@ func (mqa *MetricsQuerierAdapter) QueryRAMBytesAllocated(start, end time.Time) *
 		return newErrorResult(source.DecodeRAMBytesAllocatedResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.RAMBytesAllocated)
+	return futureFrom(snapshot.RAMBytesAllocated)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryRAMRequests(start, end time.Time) *source.Future[source.RAMRequestsResult] {
@@ -673,7 +684,7 @@ func (mqa *MetricsQuerierAdapter) QueryRAMRequests(start, end time.Time) *source
 		return newErrorResult(source.DecodeRAMRequestsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.RAMRequests)
+	return futureFrom(snapshot.RAMRequests)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryRAMLimits(start, end time.Time) *source.Future[source.RAMLimitsResult] {
@@ -685,7 +696,7 @@ func (mqa *MetricsQuerierAdapter) QueryRAMLimits(start, end time.Time) *source.F
 		return newErrorResult(source.DecodeRAMLimitsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.RAMLimits)
+	return futureFrom(snapshot.RAMLimits)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryRAMUsageAvg(start, end time.Time) *source.Future[source.RAMUsageAvgResult] {
@@ -697,7 +708,7 @@ func (mqa *MetricsQuerierAdapter) QueryRAMUsageAvg(start, end time.Time) *source
 		return newErrorResult(source.DecodeRAMUsageAvgResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.RAMUsageAvg)
+	return futureFrom(snapshot.RAMUsageAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryRAMUsageMax(start, end time.Time) *source.Future[source.RAMUsageMaxResult] {
@@ -709,7 +720,7 @@ func (mqa *MetricsQuerierAdapter) QueryRAMUsageMax(start, end time.Time) *source
 		return newErrorResult(source.DecodeRAMUsageMaxResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.RAMUsageMax)
+	return futureFrom(snapshot.RAMUsageMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeRAMPricePerGiBHr(start, end time.Time) *source.Future[source.NodeRAMPricePerGiBHrResult] {
@@ -721,7 +732,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeRAMPricePerGiBHr(start, end time.Time
 		return newErrorResult(source.DecodeNodeRAMPricePerGiBHrResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeRAMPricePerGiBHr)
+	return futureFrom(snapshot.NodeRAMPricePerGiBHr)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryCPUCoresAllocated(start, end time.Time) *source.Future[source.CPUCoresAllocatedResult] {
@@ -733,7 +744,7 @@ func (mqa *MetricsQuerierAdapter) QueryCPUCoresAllocated(start, end time.Time) *
 		return newErrorResult(source.DecodeCPUCoresAllocatedResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.CPUCoresAllocated)
+	return futureFrom(snapshot.CPUCoresAllocated)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryCPURequests(start, end time.Time) *source.Future[source.CPURequestsResult] {
@@ -745,7 +756,7 @@ func (mqa *MetricsQuerierAdapter) QueryCPURequests(start, end time.Time) *source
 		return newErrorResult(source.DecodeCPURequestsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.CPURequests)
+	return futureFrom(snapshot.CPURequests)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryCPULimits(start, end time.Time) *source.Future[source.CPULimitsResult] {
@@ -757,7 +768,7 @@ func (mqa *MetricsQuerierAdapter) QueryCPULimits(start, end time.Time) *source.F
 		return newErrorResult(source.DecodeCPULimitsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.CPULimits)
+	return futureFrom(snapshot.CPULimits)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryCPUUsageAvg(start, end time.Time) *source.Future[source.CPUUsageAvgResult] {
@@ -769,7 +780,7 @@ func (mqa *MetricsQuerierAdapter) QueryCPUUsageAvg(start, end time.Time) *source
 		return newErrorResult(source.DecodeCPUUsageAvgResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.CPUUsageAvg)
+	return futureFrom(snapshot.CPUUsageAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryCPUUsageMax(start, end time.Time) *source.Future[source.CPUUsageMaxResult] {
@@ -781,7 +792,7 @@ func (mqa *MetricsQuerierAdapter) QueryCPUUsageMax(start, end time.Time) *source
 		return newErrorResult(source.DecodeCPUUsageMaxResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.CPUUsageMax)
+	return futureFrom(snapshot.CPUUsageMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeCPUPricePerHr(start, end time.Time) *source.Future[source.NodeCPUPricePerHrResult] {
@@ -793,7 +804,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeCPUPricePerHr(start, end time.Time) *
 		return newErrorResult(source.DecodeNodeCPUPricePerHrResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeCPUPricePerHr)
+	return futureFrom(snapshot.NodeCPUPricePerHr)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryGPUsAllocated(start, end time.Time) *source.Future[source.GPUsAllocatedResult] {
@@ -805,7 +816,7 @@ func (mqa *MetricsQuerierAdapter) QueryGPUsAllocated(start, end time.Time) *sour
 		return newErrorResult(source.DecodeGPUsAllocatedResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.GPUsAllocated)
+	return futureFrom(snapshot.GPUsAllocated)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryGPUsRequested(start, end time.Time) *source.Future[source.GPUsRequestedResult] {
@@ -817,7 +828,7 @@ func (mqa *MetricsQuerierAdapter) QueryGPUsRequested(start, end time.Time) *sour
 		return newErrorResult(source.DecodeGPUsRequestedResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.GPUsRequested)
+	return futureFrom(snapshot.GPUsRequested)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryGPUsUsageAvg(start, end time.Time) *source.Future[source.GPUsUsageAvgResult] {
@@ -829,7 +840,7 @@ func (mqa *MetricsQuerierAdapter) QueryGPUsUsageAvg(start, end time.Time) *sourc
 		return newErrorResult(source.DecodeGPUsUsageAvgResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.GPUsUsageAvg)
+	return futureFrom(snapshot.GPUsUsageAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryGPUsUsageMax(start, end time.Time) *source.Future[source.GPUsUsageMaxResult] {
@@ -841,7 +852,7 @@ func (mqa *MetricsQuerierAdapter) QueryGPUsUsageMax(start, end time.Time) *sourc
 		return newErrorResult(source.DecodeGPUsUsageMaxResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.GPUsUsageMax)
+	return futureFrom(snapshot.GPUsUsageMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeGPUPricePerHr(start, end time.Time) *source.Future[source.NodeGPUPricePerHrResult] {
@@ -853,7 +864,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeGPUPricePerHr(start, end time.Time) *
 		return newErrorResult(source.DecodeNodeGPUPricePerHrResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeGPUPricePerHr)
+	return futureFrom(snapshot.NodeGPUPricePerHr)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryGPUInfo(start, end time.Time) *source.Future[source.GPUInfoResult] {
@@ -865,7 +876,7 @@ func (mqa *MetricsQuerierAdapter) QueryGPUInfo(start, end time.Time) *source.Fut
 		return newErrorResult(source.DecodeGPUInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.GPUInfo)
+	return futureFrom(snapshot.GPUInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryIsGPUShared(start, end time.Time) *source.Future[source.IsGPUSharedResult] {
@@ -877,7 +888,7 @@ func (mqa *MetricsQuerierAdapter) QueryIsGPUShared(start, end time.Time) *source
 		return newErrorResult(source.DecodeIsGPUSharedResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.IsGPUShared)
+	return futureFrom(snapshot.IsGPUShared)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodPVCAllocation(start, end time.Time) *source.Future[source.PodPVCAllocationResult] {
@@ -889,7 +900,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodPVCAllocation(start, end time.Time) *s
 		return newErrorResult(source.DecodePodPVCAllocationResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodPVCAllocation)
+	return futureFrom(snapshot.PodPVCAllocation)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVCBytesRequested(start, end time.Time) *source.Future[source.PVCBytesRequestedResult] {
@@ -901,7 +912,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVCBytesRequested(start, end time.Time) *
 		return newErrorResult(source.DecodePVCBytesRequestedResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVCBytesRequested)
+	return futureFrom(snapshot.PVCBytesRequested)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVCInfo(start, end time.Time) *source.Future[source.PVCInfoResult] {
@@ -913,7 +924,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVCInfo(start, end time.Time) *source.Fut
 		return newErrorResult(source.DecodePVCInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVCInfo)
+	return futureFrom(snapshot.PVCInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryKMPVCInfo(start, end time.Time) *source.Future[source.PVCInfoResult] {
@@ -925,7 +936,7 @@ func (mqa *MetricsQuerierAdapter) QueryKMPVCInfo(start, end time.Time) *source.F
 		return newErrorResult(source.DecodePVCInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.KMPVCInfo)
+	return futureFrom(snapshot.KMPVCInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVBytes(start, end time.Time) *source.Future[source.PVBytesResult] {
@@ -937,7 +948,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVBytes(start, end time.Time) *source.Fut
 		return newErrorResult(source.DecodePVBytesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVBytes)
+	return futureFrom(snapshot.PVBytes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVPricePerGiBHour(start, end time.Time) *source.Future[source.PVPricePerGiBHourResult] {
@@ -949,7 +960,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVPricePerGiBHour(start, end time.Time) *
 		return newErrorResult(source.DecodePVPricePerGiBHourResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVPricePerGiBHour)
+	return futureFrom(snapshot.PVPricePerGiBHour)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVInfo(start, end time.Time) *source.Future[source.PVInfoResult] {
@@ -961,7 +972,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVInfo(start, end time.Time) *source.Futu
 		return newErrorResult(source.DecodePVInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVInfo)
+	return futureFrom(snapshot.PVInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetZoneGiB(start, end time.Time) *source.Future[source.NetZoneGiBResult] {
@@ -973,7 +984,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetZoneGiB(start, end time.Time) *source.
 		return newErrorResult(source.DecodeNetZoneGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetZoneGiB)
+	return futureFrom(snapshot.NetZoneGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetZonePricePerGiB(start, end time.Time) *source.Future[source.NetZonePricePerGiBResult] {
@@ -985,7 +996,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetZonePricePerGiB(start, end time.Time) 
 		return newErrorResult(source.DecodeNetZonePricePerGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetZonePricePerGiB)
+	return futureFrom(snapshot.NetZonePricePerGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetRegionGiB(start, end time.Time) *source.Future[source.NetRegionGiBResult] {
@@ -997,7 +1008,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetRegionGiB(start, end time.Time) *sourc
 		return newErrorResult(source.DecodeNetRegionGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetRegionGiB)
+	return futureFrom(snapshot.NetRegionGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetRegionPricePerGiB(start, end time.Time) *source.Future[source.NetRegionPricePerGiBResult] {
@@ -1009,7 +1020,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetRegionPricePerGiB(start, end time.Time
 		return newErrorResult(source.DecodeNetRegionPricePerGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetRegionPricePerGiB)
+	return futureFrom(snapshot.NetRegionPricePerGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetInternetGiB(start, end time.Time) *source.Future[source.NetInternetGiBResult] {
@@ -1021,7 +1032,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetInternetGiB(start, end time.Time) *sou
 		return newErrorResult(source.DecodeNetInternetGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetInternetGiB)
+	return futureFrom(snapshot.NetInternetGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetInternetPricePerGiB(start, end time.Time) *source.Future[source.NetInternetPricePerGiBResult] {
@@ -1033,7 +1044,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetInternetPricePerGiB(start, end time.Ti
 		return newErrorResult(source.DecodeNetInternetPricePerGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetInternetPricePerGiB)
+	return futureFrom(snapshot.NetInternetPricePerGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetInternetServiceGiB(start, end time.Time) *source.Future[source.NetInternetServiceGiBResult] {
@@ -1045,7 +1056,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetInternetServiceGiB(start, end time.Tim
 		return newErrorResult(source.DecodeNetInternetServiceGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetInternetServiceGiB)
+	return futureFrom(snapshot.NetInternetServiceGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetNatGatewayGiB(start, end time.Time) *source.Future[source.NetNatGatewayGiBResult] {
@@ -1057,7 +1068,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetNatGatewayGiB(start, end time.Time) *s
 		return newErrorResult(source.DecodeNetNatGatewayGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetNatGatewayGiB)
+	return futureFrom(snapshot.NetNatGatewayGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetNatGatewayPricePerGiB(start, end time.Time) *source.Future[source.NetNatGatewayPricePerGiBResult] {
@@ -1069,7 +1080,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetNatGatewayPricePerGiB(start, end time.
 		return newErrorResult(source.DecodeNetNatGatewayPricePerGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetNatGatewayPricePerGiB)
+	return futureFrom(snapshot.NetNatGatewayPricePerGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetTransferBytes(start, end time.Time) *source.Future[source.NetTransferBytesResult] {
@@ -1081,7 +1092,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetTransferBytes(start, end time.Time) *s
 		return newErrorResult(source.DecodeNetTransferBytesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetTransferBytes)
+	return futureFrom(snapshot.NetTransferBytes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetZoneIngressGiB(start, end time.Time) *source.Future[source.NetZoneIngressGiBResult] {
@@ -1093,7 +1104,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetZoneIngressGiB(start, end time.Time) *
 		return newErrorResult(source.DecodeNetZoneIngressGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetZoneIngressGiB)
+	return futureFrom(snapshot.NetZoneIngressGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetRegionIngressGiB(start, end time.Time) *source.Future[source.NetRegionIngressGiBResult] {
@@ -1105,7 +1116,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetRegionIngressGiB(start, end time.Time)
 		return newErrorResult(source.DecodeNetRegionIngressGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetRegionIngressGiB)
+	return futureFrom(snapshot.NetRegionIngressGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetInternetIngressGiB(start, end time.Time) *source.Future[source.NetInternetIngressGiBResult] {
@@ -1117,7 +1128,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetInternetIngressGiB(start, end time.Tim
 		return newErrorResult(source.DecodeNetInternetIngressGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetInternetIngressGiB)
+	return futureFrom(snapshot.NetInternetIngressGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetInternetServiceIngressGiB(start, end time.Time) *source.Future[source.NetInternetServiceIngressGiBResult] {
@@ -1129,7 +1140,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetInternetServiceIngressGiB(start, end t
 		return newErrorResult(source.DecodeNetInternetServiceIngressGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetInternetServiceIngressGiB)
+	return futureFrom(snapshot.NetInternetServiceIngressGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetNatGatewayIngressGiB(start, end time.Time) *source.Future[source.NetNatGatewayIngressGiBResult] {
@@ -1141,7 +1152,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetNatGatewayIngressGiB(start, end time.T
 		return newErrorResult(source.DecodeNetNatGatewayIngressGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetNatGatewayIngressGiB)
+	return futureFrom(snapshot.NetNatGatewayIngressGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetNatGatewayIngressPricePerGiB(start, end time.Time) *source.Future[source.NetNatGatewayPricePerGiBResult] {
@@ -1153,7 +1164,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetNatGatewayIngressPricePerGiB(start, en
 		return newErrorResult(source.DecodeNetNatGatewayPricePerGiBResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetNatGatewayIngressPricePerGiB)
+	return futureFrom(snapshot.NetNatGatewayIngressPricePerGiB)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNetReceiveBytes(start, end time.Time) *source.Future[source.NetReceiveBytesResult] {
@@ -1165,7 +1176,7 @@ func (mqa *MetricsQuerierAdapter) QueryNetReceiveBytes(start, end time.Time) *so
 		return newErrorResult(source.DecodeNetReceiveBytesResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NetReceiveBytes)
+	return futureFrom(snapshot.NetReceiveBytes)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNamespaceUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1177,7 +1188,7 @@ func (mqa *MetricsQuerierAdapter) QueryNamespaceUptime(start, end time.Time) *so
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NamespaceUptime)
+	return futureFrom(snapshot.NamespaceUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNamespaceAnnotations(start, end time.Time) *source.Future[source.NamespaceAnnotationsResult] {
@@ -1189,7 +1200,7 @@ func (mqa *MetricsQuerierAdapter) QueryNamespaceAnnotations(start, end time.Time
 		return newErrorResult(source.DecodeNamespaceAnnotationsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NamespaceAnnotations)
+	return futureFrom(snapshot.NamespaceAnnotations)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodAnnotations(start, end time.Time) *source.Future[source.PodAnnotationsResult] {
@@ -1201,7 +1212,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodAnnotations(start, end time.Time) *sou
 		return newErrorResult(source.DecodePodAnnotationsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodAnnotations)
+	return futureFrom(snapshot.PodAnnotations)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeLabels(start, end time.Time) *source.Future[source.NodeLabelsResult] {
@@ -1213,7 +1224,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeLabels(start, end time.Time) *source.
 		return newErrorResult(source.DecodeNodeLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeLabels)
+	return futureFrom(snapshot.NodeLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNamespaceLabels(start, end time.Time) *source.Future[source.NamespaceLabelsResult] {
@@ -1225,7 +1236,7 @@ func (mqa *MetricsQuerierAdapter) QueryNamespaceLabels(start, end time.Time) *so
 		return newErrorResult(source.DecodeNamespaceLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NamespaceLabels)
+	return futureFrom(snapshot.NamespaceLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodLabels(start, end time.Time) *source.Future[source.PodLabelsResult] {
@@ -1237,19 +1248,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodLabels(start, end time.Time) *source.F
 		return newErrorResult(source.DecodePodLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodLabels)
-}
-
-func (mqa *MetricsQuerierAdapter) QueryServiceLabels(start, end time.Time) *source.Future[source.ServiceLabelsResult] {
-	mqa.lock.RLock()
-	defer mqa.lock.RUnlock()
-
-	snapshot := mqa.metricsSnapshotFor(start, end)
-	if snapshot == nil {
-		return newErrorResult(source.DecodeServiceLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
-	}
-
-	return source.NewFutureFrom(snapshot.ServiceLabels)
+	return futureFrom(snapshot.PodLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDeploymentLabels(start, end time.Time) *source.Future[source.LabelsResult] {
@@ -1261,7 +1260,7 @@ func (mqa *MetricsQuerierAdapter) QueryDeploymentLabels(start, end time.Time) *s
 		return newErrorResult(source.DecodeLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DeploymentLabels)
+	return futureFrom(snapshot.DeploymentLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryStatefulSetLabels(start, end time.Time) *source.Future[source.LabelsResult] {
@@ -1273,7 +1272,7 @@ func (mqa *MetricsQuerierAdapter) QueryStatefulSetLabels(start, end time.Time) *
 		return newErrorResult(source.DecodeLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.StatefulSetLabels)
+	return futureFrom(snapshot.StatefulSetLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDaemonSetLabels(start, end time.Time) *source.Future[source.LabelsResult] {
@@ -1285,7 +1284,7 @@ func (mqa *MetricsQuerierAdapter) QueryDaemonSetLabels(start, end time.Time) *so
 		return newErrorResult(source.DecodeLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DaemonSetLabels)
+	return futureFrom(snapshot.DaemonSetLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryJobLabels(start, end time.Time) *source.Future[source.LabelsResult] {
@@ -1297,7 +1296,7 @@ func (mqa *MetricsQuerierAdapter) QueryJobLabels(start, end time.Time) *source.F
 		return newErrorResult(source.DecodeLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.JobLabels)
+	return futureFrom(snapshot.JobLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodsWithReplicaSetOwner(start, end time.Time) *source.Future[source.PodsWithReplicaSetOwnerResult] {
@@ -1309,7 +1308,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodsWithReplicaSetOwner(start, end time.T
 		return newErrorResult(source.DecodePodsWithReplicaSetOwnerResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodsWithReplicaSetOwner)
+	return futureFrom(snapshot.PodsWithReplicaSetOwner)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryReplicaSetsWithoutOwners(start, end time.Time) *source.Future[source.ReplicaSetsWithoutOwnersResult] {
@@ -1321,7 +1320,7 @@ func (mqa *MetricsQuerierAdapter) QueryReplicaSetsWithoutOwners(start, end time.
 		return newErrorResult(source.DecodeReplicaSetsWithoutOwnersResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ReplicaSetsWithoutOwners)
+	return futureFrom(snapshot.ReplicaSetsWithoutOwners)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryReplicaSetsWithRollout(start, end time.Time) *source.Future[source.ReplicaSetsWithRolloutResult] {
@@ -1333,7 +1332,7 @@ func (mqa *MetricsQuerierAdapter) QueryReplicaSetsWithRollout(start, end time.Ti
 		return newErrorResult(source.DecodeReplicaSetsWithRolloutResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ReplicaSetsWithRollout)
+	return futureFrom(snapshot.ReplicaSetsWithRollout)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1345,7 +1344,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaUptime(start, end time.Time)
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaUptime)
+	return futureFrom(snapshot.ResourceQuotaUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecCPURequestAverage(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1357,7 +1356,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecCPURequestAverage(start,
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaSpecCPURequestAvg)
+	return futureFrom(snapshot.ResourceQuotaSpecCPURequestAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecCPURequestMax(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1369,7 +1368,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecCPURequestMax(start, end
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaSpecCPURequestMax)
+	return futureFrom(snapshot.ResourceQuotaSpecCPURequestMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecRAMRequestAverage(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1381,7 +1380,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecRAMRequestAverage(start,
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaSpecRAMRequestAvg)
+	return futureFrom(snapshot.ResourceQuotaSpecRAMRequestAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecRAMRequestMax(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1393,7 +1392,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecRAMRequestMax(start, end
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaSpecRAMRequestMax)
+	return futureFrom(snapshot.ResourceQuotaSpecRAMRequestMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecCPULimitAverage(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1405,7 +1404,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecCPULimitAverage(start, e
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaSpecCPULimitAvg)
+	return futureFrom(snapshot.ResourceQuotaSpecCPULimitAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecCPULimitMax(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1417,7 +1416,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecCPULimitMax(start, end t
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaSpecCPULimitMax)
+	return futureFrom(snapshot.ResourceQuotaSpecCPULimitMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecRAMLimitAverage(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1429,7 +1428,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecRAMLimitAverage(start, e
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaSpecRAMLimitAvg)
+	return futureFrom(snapshot.ResourceQuotaSpecRAMLimitAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecRAMLimitMax(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1441,7 +1440,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaSpecRAMLimitMax(start, end t
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaSpecRAMLimitMax)
+	return futureFrom(snapshot.ResourceQuotaSpecRAMLimitMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedCPURequestAverage(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1453,7 +1452,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedCPURequestAverage(
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaStatusUsedCPURequestAvg)
+	return futureFrom(snapshot.ResourceQuotaStatusUsedCPURequestAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedCPURequestMax(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1465,7 +1464,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedCPURequestMax(star
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaStatusUsedCPURequestMax)
+	return futureFrom(snapshot.ResourceQuotaStatusUsedCPURequestMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedRAMRequestAverage(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1477,7 +1476,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedRAMRequestAverage(
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaStatusUsedRAMRequestAvg)
+	return futureFrom(snapshot.ResourceQuotaStatusUsedRAMRequestAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedRAMRequestMax(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1489,7 +1488,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedRAMRequestMax(star
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaStatusUsedRAMRequestMax)
+	return futureFrom(snapshot.ResourceQuotaStatusUsedRAMRequestMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedCPULimitAverage(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1501,7 +1500,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedCPULimitAverage(st
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaStatusUsedCPULimitAvg)
+	return futureFrom(snapshot.ResourceQuotaStatusUsedCPULimitAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedCPULimitMax(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1513,7 +1512,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedCPULimitMax(start,
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaStatusUsedCPULimitMax)
+	return futureFrom(snapshot.ResourceQuotaStatusUsedCPULimitMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedRAMLimitAverage(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1525,7 +1524,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedRAMLimitAverage(st
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaStatusUsedRAMLimitAvg)
+	return futureFrom(snapshot.ResourceQuotaStatusUsedRAMLimitAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedRAMLimitMax(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1537,7 +1536,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaStatusUsedRAMLimitMax(start,
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaStatusUsedRAMLimitMax)
+	return futureFrom(snapshot.ResourceQuotaStatusUsedRAMLimitMax)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDeploymentInfo(start, end time.Time) *source.Future[source.DeploymentInfoResult] {
@@ -1549,7 +1548,7 @@ func (mqa *MetricsQuerierAdapter) QueryDeploymentInfo(start, end time.Time) *sou
 		return newErrorResult(source.DecodeDeploymentInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DeploymentInfo)
+	return futureFrom(snapshot.DeploymentInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDeploymentUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1561,7 +1560,7 @@ func (mqa *MetricsQuerierAdapter) QueryDeploymentUptime(start, end time.Time) *s
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DeploymentUptime)
+	return futureFrom(snapshot.DeploymentUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDeploymentAnnotations(start, end time.Time) *source.Future[source.AnnotationsResult] {
@@ -1573,7 +1572,7 @@ func (mqa *MetricsQuerierAdapter) QueryDeploymentAnnotations(start, end time.Tim
 		return newErrorResult(source.DecodeAnnotationsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DeploymentAnnotations)
+	return futureFrom(snapshot.DeploymentAnnotations)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDeploymentMatchLabels(start, end time.Time) *source.Future[source.DeploymentLabelsResult] {
@@ -1585,7 +1584,7 @@ func (mqa *MetricsQuerierAdapter) QueryDeploymentMatchLabels(start, end time.Tim
 		return newErrorResult(source.DecodeDeploymentLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DeploymentMatchLabels)
+	return futureFrom(snapshot.DeploymentMatchLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryStatefulSetInfo(start, end time.Time) *source.Future[source.StatefulSetInfoResult] {
@@ -1597,7 +1596,7 @@ func (mqa *MetricsQuerierAdapter) QueryStatefulSetInfo(start, end time.Time) *so
 		return newErrorResult(source.DecodeStatefulSetInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.StatefulSetInfo)
+	return futureFrom(snapshot.StatefulSetInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryStatefulSetUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1609,7 +1608,7 @@ func (mqa *MetricsQuerierAdapter) QueryStatefulSetUptime(start, end time.Time) *
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.StatefulSetUptime)
+	return futureFrom(snapshot.StatefulSetUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryStatefulSetAnnotations(start, end time.Time) *source.Future[source.AnnotationsResult] {
@@ -1621,7 +1620,7 @@ func (mqa *MetricsQuerierAdapter) QueryStatefulSetAnnotations(start, end time.Ti
 		return newErrorResult(source.DecodeAnnotationsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.StatefulSetAnnotations)
+	return futureFrom(snapshot.StatefulSetAnnotations)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryStatefulSetMatchLabels(start, end time.Time) *source.Future[source.StatefulSetLabelsResult] {
@@ -1633,7 +1632,7 @@ func (mqa *MetricsQuerierAdapter) QueryStatefulSetMatchLabels(start, end time.Ti
 		return newErrorResult(source.DecodeStatefulSetLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.StatefulSetMatchLabels)
+	return futureFrom(snapshot.StatefulSetMatchLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDaemonSetInfo(start, end time.Time) *source.Future[source.DaemonSetInfoResult] {
@@ -1645,7 +1644,7 @@ func (mqa *MetricsQuerierAdapter) QueryDaemonSetInfo(start, end time.Time) *sour
 		return newErrorResult(source.DecodeDaemonSetInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DaemonSetInfo)
+	return futureFrom(snapshot.DaemonSetInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDaemonSetUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1657,7 +1656,7 @@ func (mqa *MetricsQuerierAdapter) QueryDaemonSetUptime(start, end time.Time) *so
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DaemonSetUptime)
+	return futureFrom(snapshot.DaemonSetUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDaemonSetAnnotations(start, end time.Time) *source.Future[source.AnnotationsResult] {
@@ -1669,7 +1668,7 @@ func (mqa *MetricsQuerierAdapter) QueryDaemonSetAnnotations(start, end time.Time
 		return newErrorResult(source.DecodeAnnotationsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DaemonSetAnnotations)
+	return futureFrom(snapshot.DaemonSetAnnotations)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDaemonSetArguments(start, end time.Time) *source.Future[source.DaemonSetArgumentResult] {
@@ -1681,7 +1680,7 @@ func (mqa *MetricsQuerierAdapter) QueryDaemonSetArguments(start, end time.Time) 
 		return newErrorResult(source.DecodeDaemonSetArgumentResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DaemonSetArguments)
+	return futureFrom(snapshot.DaemonSetArguments)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryJobInfo(start, end time.Time) *source.Future[source.JobInfoResult] {
@@ -1693,7 +1692,7 @@ func (mqa *MetricsQuerierAdapter) QueryJobInfo(start, end time.Time) *source.Fut
 		return newErrorResult(source.DecodeJobInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.JobInfo)
+	return futureFrom(snapshot.JobInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryJobUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1705,7 +1704,7 @@ func (mqa *MetricsQuerierAdapter) QueryJobUptime(start, end time.Time) *source.F
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.JobUptime)
+	return futureFrom(snapshot.JobUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryJobAnnotations(start, end time.Time) *source.Future[source.AnnotationsResult] {
@@ -1717,7 +1716,7 @@ func (mqa *MetricsQuerierAdapter) QueryJobAnnotations(start, end time.Time) *sou
 		return newErrorResult(source.DecodeAnnotationsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.JobAnnotations)
+	return futureFrom(snapshot.JobAnnotations)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryCronJobInfo(start, end time.Time) *source.Future[source.CronJobInfoResult] {
@@ -1729,7 +1728,7 @@ func (mqa *MetricsQuerierAdapter) QueryCronJobInfo(start, end time.Time) *source
 		return newErrorResult(source.DecodeCronJobInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.CronJobInfo)
+	return futureFrom(snapshot.CronJobInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryCronJobUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1741,7 +1740,7 @@ func (mqa *MetricsQuerierAdapter) QueryCronJobUptime(start, end time.Time) *sour
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.CronJobUptime)
+	return futureFrom(snapshot.CronJobUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryCronJobLabels(start, end time.Time) *source.Future[source.LabelsResult] {
@@ -1753,7 +1752,7 @@ func (mqa *MetricsQuerierAdapter) QueryCronJobLabels(start, end time.Time) *sour
 		return newErrorResult(source.DecodeLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.CronJobLabels)
+	return futureFrom(snapshot.CronJobLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryCronJobAnnotations(start, end time.Time) *source.Future[source.AnnotationsResult] {
@@ -1765,7 +1764,7 @@ func (mqa *MetricsQuerierAdapter) QueryCronJobAnnotations(start, end time.Time) 
 		return newErrorResult(source.DecodeAnnotationsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.CronJobAnnotations)
+	return futureFrom(snapshot.CronJobAnnotations)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryReplicaSetInfo(start, end time.Time) *source.Future[source.ReplicaSetInfoResult] {
@@ -1777,7 +1776,7 @@ func (mqa *MetricsQuerierAdapter) QueryReplicaSetInfo(start, end time.Time) *sou
 		return newErrorResult(source.DecodeReplicaSetInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ReplicaSetInfo)
+	return futureFrom(snapshot.ReplicaSetInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryReplicaSetUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1789,7 +1788,7 @@ func (mqa *MetricsQuerierAdapter) QueryReplicaSetUptime(start, end time.Time) *s
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ReplicaSetUptime)
+	return futureFrom(snapshot.ReplicaSetUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryReplicaSetLabels(start, end time.Time) *source.Future[source.LabelsResult] {
@@ -1801,7 +1800,7 @@ func (mqa *MetricsQuerierAdapter) QueryReplicaSetLabels(start, end time.Time) *s
 		return newErrorResult(source.DecodeLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ReplicaSetLabels)
+	return futureFrom(snapshot.ReplicaSetLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryReplicaSetAnnotations(start, end time.Time) *source.Future[source.AnnotationsResult] {
@@ -1813,7 +1812,7 @@ func (mqa *MetricsQuerierAdapter) QueryReplicaSetAnnotations(start, end time.Tim
 		return newErrorResult(source.DecodeAnnotationsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ReplicaSetAnnotations)
+	return futureFrom(snapshot.ReplicaSetAnnotations)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryReplicaSetOwners(start, end time.Time) *source.Future[source.OwnerResult] {
@@ -1825,7 +1824,7 @@ func (mqa *MetricsQuerierAdapter) QueryReplicaSetOwners(start, end time.Time) *s
 		return newErrorResult(source.DecodeOwnerResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ReplicaSetOwners)
+	return futureFrom(snapshot.ReplicaSetOwners)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNamespaceInfo(start, end time.Time) *source.Future[source.NamespaceInfoResult] {
@@ -1837,7 +1836,7 @@ func (mqa *MetricsQuerierAdapter) QueryNamespaceInfo(start, end time.Time) *sour
 		return newErrorResult(source.DecodeNamespaceInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NamespaceInfo)
+	return futureFrom(snapshot.NamespaceInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryServiceInfo(start, end time.Time) *source.Future[source.ServiceInfoResult] {
@@ -1849,7 +1848,7 @@ func (mqa *MetricsQuerierAdapter) QueryServiceInfo(start, end time.Time) *source
 		return newErrorResult(source.DecodeServiceInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ServiceInfo)
+	return futureFrom(snapshot.ServiceInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryServiceUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1861,7 +1860,7 @@ func (mqa *MetricsQuerierAdapter) QueryServiceUptime(start, end time.Time) *sour
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ServiceUptime)
+	return futureFrom(snapshot.ServiceUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeInfo(start, end time.Time) *source.Future[source.NodeInfoResult] {
@@ -1873,7 +1872,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeInfo(start, end time.Time) *source.Fu
 		return newErrorResult(source.DecodeNodeInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeInfo)
+	return futureFrom(snapshot.NodeInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1885,7 +1884,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeUptime(start, end time.Time) *source.
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeUptime)
+	return futureFrom(snapshot.NodeUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeResourceCapacities(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1897,7 +1896,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeResourceCapacities(start, end time.Ti
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeResourceCapacities)
+	return futureFrom(snapshot.NodeResourceCapacities)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryNodeResourcesAllocatable(start, end time.Time) *source.Future[source.ResourceResult] {
@@ -1909,7 +1908,7 @@ func (mqa *MetricsQuerierAdapter) QueryNodeResourcesAllocatable(start, end time.
 		return newErrorResult(source.DecodeResourceResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.NodeResourcesAllocatable)
+	return futureFrom(snapshot.NodeResourcesAllocatable)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVCUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1921,7 +1920,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVCUptime(start, end time.Time) *source.F
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVCUptime)
+	return futureFrom(snapshot.PVCUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPVUptime(start, end time.Time) *source.Future[source.UptimeResult] {
@@ -1933,7 +1932,7 @@ func (mqa *MetricsQuerierAdapter) QueryPVUptime(start, end time.Time) *source.Fu
 		return newErrorResult(source.DecodeUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PVUptime)
+	return futureFrom(snapshot.PVUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodsWithDaemonSetOwner(start, end time.Time) *source.Future[source.PodsWithDaemonSetOwnerResult] {
@@ -1945,7 +1944,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodsWithDaemonSetOwner(start, end time.Ti
 		return newErrorResult(source.DecodePodsWithDaemonSetOwnerResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodsWithDaemonSetOwner)
+	return futureFrom(snapshot.PodsWithDaemonSetOwner)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryPodsWithJobOwner(start, end time.Time) *source.Future[source.PodsWithJobOwnerResult] {
@@ -1957,7 +1956,7 @@ func (mqa *MetricsQuerierAdapter) QueryPodsWithJobOwner(start, end time.Time) *s
 		return newErrorResult(source.DecodePodsWithJobOwnerResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.PodsWithJobOwner)
+	return futureFrom(snapshot.PodsWithJobOwner)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryResourceQuotaInfo(start, end time.Time) *source.Future[source.ResourceQuotaInfoResult] {
@@ -1969,7 +1968,7 @@ func (mqa *MetricsQuerierAdapter) QueryResourceQuotaInfo(start, end time.Time) *
 		return newErrorResult(source.DecodeResourceQuotaInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ResourceQuotaInfo)
+	return futureFrom(snapshot.ResourceQuotaInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryServiceSelectorLabels(start, end time.Time) *source.Future[source.ServiceLabelsResult] {
@@ -1981,7 +1980,7 @@ func (mqa *MetricsQuerierAdapter) QueryServiceSelectorLabels(start, end time.Tim
 		return newErrorResult(source.DecodeServiceLabelsResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.ServiceSelectorLabels)
+	return futureFrom(snapshot.ServiceSelectorLabels)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDCGMDeviceInfo(start, end time.Time) *source.Future[source.DCGMDeviceInfoResult] {
@@ -1993,7 +1992,7 @@ func (mqa *MetricsQuerierAdapter) QueryDCGMDeviceInfo(start, end time.Time) *sou
 		return newErrorResult(source.DecodeDCGMDeviceInfoResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DCGMDeviceInfo)
+	return futureFrom(snapshot.DCGMDeviceInfo)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDCGMDeviceUptime(start, end time.Time) *source.Future[source.DCGMDeviceUptimeResult] {
@@ -2005,7 +2004,7 @@ func (mqa *MetricsQuerierAdapter) QueryDCGMDeviceUptime(start, end time.Time) *s
 		return newErrorResult(source.DecodeDCGMDeviceUptimeResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DCGMDeviceUptime)
+	return futureFrom(snapshot.DCGMDeviceUptime)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDCGMContainerUsageAvg(start, end time.Time) *source.Future[source.DCGMDeviceContainerUsageResult] {
@@ -2017,7 +2016,7 @@ func (mqa *MetricsQuerierAdapter) QueryDCGMContainerUsageAvg(start, end time.Tim
 		return newErrorResult(source.DecodeDCGMDeviceContainerUsageResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DCGMContainerUsageAvg)
+	return futureFrom(snapshot.DCGMContainerUsageAvg)
 }
 
 func (mqa *MetricsQuerierAdapter) QueryDCGMContainerUsageMax(start, end time.Time) *source.Future[source.DCGMDeviceContainerUsageResult] {
@@ -2029,7 +2028,7 @@ func (mqa *MetricsQuerierAdapter) QueryDCGMContainerUsageMax(start, end time.Tim
 		return newErrorResult(source.DecodeDCGMDeviceContainerUsageResult, fmt.Errorf("invalid start/end duration: %s", end.Sub(start)))
 	}
 
-	return source.NewFutureFrom(snapshot.DCGMContainerUsageMax)
+	return futureFrom(snapshot.DCGMContainerUsageMax)
 }
 
 // QueryDataCoverage is used for a non-compliant exporter -- we don't need to worry about implementation for now.
@@ -2077,3 +2076,20 @@ func newErrorResult[T any](decoder source.ResultDecoder[T], err error) *source.F
 
 	return source.NewFuture(decoder, ch)
 }
+
+// futureFrom wraps a result set from a snapshot in a resolved Future.
+//
+// A nil result set must never reach source.NewFutureFrom. The core Future treats nil results as "not
+// resolved yet" and waits on its results channel, which a passthrough Future leaves nil, so Await would
+// block forever. Query results that were collected, even when there were no rows, are a non-nil empty
+// slice. A nil one means the query was never collected for this snapshot, so it resolves to an error
+// rather than to an empty result that would be read as "no data for this query".
+func futureFrom[T any](results []*T) *source.Future[T] {
+	if results == nil {
+		return newErrorResult[T](nil, errNoSnapshotResults)
+	}
+
+	return source.NewFutureFrom(results)
+}
+
+var errNoSnapshotResults = errors.New("metrics snapshot holds no results for this query")
