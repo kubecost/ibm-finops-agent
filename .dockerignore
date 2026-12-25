@@ -1,0 +1,21 @@
+# The Dockerfile copies the whole build context into the build stage (COPY . .), so this file is an
+# allowlist: everything is ignored unless a rule below lets it back in. That keeps local files such
+# as .git, .kubeconfig, test-values.yaml and env/ out of the build stage.
+#
+# New Go code outside the directories listed here needs a line below, otherwise the image build
+# cannot find it.
+*
+
+# Go module files (go mod download, then the build)
+!go.mod
+!go.sum
+
+# Copied or added into the image by the Dockerfile
+!LICENSE
+!opencost/configs/*.json
+
+# The binary and the packages it imports (go list -deps ./cmd/finops-agent)
+!cmd/finops-agent
+!cldy
+!kubecost
+!pkg
