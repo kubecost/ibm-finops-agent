@@ -31,6 +31,9 @@ func (c *Client) AttemptEndPoint(method string, URL string, bearerToken string) 
 	return nil, fmt.Errorf("requests to %v failed", URL)
 }
 
+// maxResponseBodyBytes caps the response body read from a kubelet or the API server.
+const maxResponseBodyBytes = 64 << 20
+
 // makeRequest will call out to an endpoint and attempt to decode the body into an existing
 // data type.
 func (c *Client) makeRequest(method string, URL string, bearerToken string) (data []byte, err error) {
@@ -53,9 +56,13 @@ func (c *Client) makeRequest(method string, URL string, bearerToken string) (dat
 		return nil, fmt.Errorf("invalid response %s", strconv.Itoa(resp.StatusCode))
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	// Read one byte past the limit, so that an oversized body is an error instead of being truncated.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("error reading body of response: %s", err)
+	}
+	if len(body) > maxResponseBodyBytes {
+		return nil, fmt.Errorf("response body exceeds the %d byte limit", maxResponseBodyBytes)
 	}
 	return body, nil
 }
@@ -80,6 +87,8 @@ func NewClient(client *http.Client, retries uint) Client {
 type connectionMethod struct {
 	API    nodeAPI
 	client Client
+	// bearerToken is sent with every request made through this method.
+	bearerToken string
 }
 
 type nodeAPI interface {
