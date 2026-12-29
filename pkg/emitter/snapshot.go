@@ -19,7 +19,11 @@ import (
 // leveraging the agent `DataSource`
 type SnapshotProvider interface {
 	// SnapshotOf generates a `ClusterSnapshot` from the provided `core.DataSource` and returns it.
-	// If the snapshot generation fails, an error is returned.
+	//
+	// When every component was collected, the error is nil. When some components failed, the returned
+	// snapshot holds the ones that succeeded (the failed ones are nil) together with a non-nil error
+	// that describes the failures. An implementation may return a nil snapshot when nothing at all
+	// was collected, so callers must handle both.
 	SnapshotOf(core.DataSource) (*ClusterSnapshot, error)
 }
 
@@ -43,18 +47,38 @@ func NewConcurrentSnapshotProvider(config *SnapshotConfig) SnapshotProvider {
 		config = DefaultSnapshotConfig()
 	}
 
-	now := config.Now
+	// work on a copy so that defaulting below never changes the caller's config
+	cfg := *config
+
+	// if a kubernetes snapshot config hasn't been provided, enable all resource snapshots by default
+	if cfg.KubernetesSnapshot == nil {
+		cfg.KubernetesSnapshot = NewKubernetesSnapshotConfig().EnableAll()
+	}
+
+	now := cfg.Now
 	if now == nil {
 		now = defaultNow
 	}
 
 	return &ConcurrentSnapshotProvider{
 		now:    now,
-		config: config,
+		config: &cfg,
 	}
 }
 
 // SnapshotOf generates a `ClusterSnapshot` from the provided `core.DataSource` and returns it.
+//
+// Each component (cluster info, kubernetes, node stats, metrics) is collected on its own. If some
+// fail, the snapshot is still returned with the failed components set to nil, along with an error
+// describing what failed, so that emitters which do not depend on the failed components can carry on.
+//
+// Metrics are all-or-nothing: if any metrics query fails for any window, the whole `Metrics` component is
+// nil and nothing from that attempt is cached. A window's snapshot is therefore never built from a subset
+// of its queries, and consumers keep the last complete one.
+//
+// This is "Option 1" of the partial snapshot design: tolerance applies to whole components only. Recording
+// which queries failed inside a `MetricsSnapshot` and merging it into an existing window ("Option 2") is
+// deliberately not implemented.
 func (csp *ConcurrentSnapshotProvider) SnapshotOf(ds core.DataSource) (*ClusterSnapshot, error) {
 	var group multierror.Group
 	now := csp.now()
@@ -96,17 +120,22 @@ func (csp *ConcurrentSnapshotProvider) SnapshotOf(ds core.DataSource) (*ClusterS
 		return err
 	})
 
+	// failures are reported by the caller (the exporter), once, so they are not logged here
 	err := group.Wait()
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate cluster snapshot: %w", err)
-	}
 
-	return &ClusterSnapshot{
+	// the components are only safe to read once every goroutine above has finished
+	snapshot := &ClusterSnapshot{
 		ClusterInfo: clusterInfo,
 		Kubernetes:  k8sSnapshot,
 		NodeStats:   nodeStats,
 		Metrics:     metricsSnapshot,
-	}, nil
+	}
+
+	if err != nil {
+		return snapshot, fmt.Errorf("failed to generate cluster snapshot: %w", err)
+	}
+
+	return snapshot, nil
 }
 
 // temporary caching of metrics summary every 5 minutes to avoid overloading the prometheus data source until
@@ -122,6 +151,7 @@ func (csp *ConcurrentSnapshotProvider) cachedMetricsSummary(querier source.Metri
 		return csp.metricsSummary, nil
 	}
 
+	// a failed summary is never cached, so the queries are retried on the next snapshot
 	metricsSummary, err := snapshotMetricsSummary(querier, now, csp.lastSnapshot, config)
 	if err != nil {
 		return nil, err
@@ -146,12 +176,7 @@ func snapshotClusterInfo(infoProvider clusters.ClusterInfoProvider) (*clusters.C
 }
 
 func snapshotKubernetes(cluster clustercache.ClusterCache, config *SnapshotConfig) (*KubernetesSnapshot, error) {
-	// if we get here, and a kubernetes snapshot config hasn't been provided, enable all resource snapshots by
-	// default
-	if config.KubernetesSnapshot == nil {
-		config.KubernetesSnapshot = NewKubernetesSnapshotConfig().EnableAll()
-	}
-
+	// the provider defaults KubernetesSnapshot when it is constructed, so it is never nil here
 	kconfig := config.KubernetesSnapshot
 	return &KubernetesSnapshot{
 		Nodes:                  snapshotResource(kconfig.Nodes, cluster.GetAllNodes),
@@ -236,7 +261,8 @@ func snapshotMetricsSummary(querier source.MetricsQuerier, now time.Time, lastSn
 		snapshotErrors = append(snapshotErrors, errs...)
 	}
 
-	// collect errors and return all errors joined
+	// collect errors and return all errors joined. No summary is returned when any query failed: metrics
+	// are all-or-nothing, so a window is never published with only some of its queries.
 	var err error
 	if len(snapshotErrors) > 0 {
 		return nil, errors.Join(snapshotErrors...)

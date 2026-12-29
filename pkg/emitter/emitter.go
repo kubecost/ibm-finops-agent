@@ -133,7 +133,6 @@ type MetricsSnapshot struct {
 	NodeLabels                           []*source.NodeLabelsResult
 	NamespaceLabels                      []*source.NamespaceLabelsResult
 	PodLabels                            []*source.PodLabelsResult
-	ServiceLabels                        []*source.ServiceLabelsResult
 	DeploymentLabels                     []*source.LabelsResult
 	StatefulSetLabels                    []*source.LabelsResult
 	DaemonSetLabels                      []*source.LabelsResult
@@ -210,11 +209,70 @@ type MetricsSnapshot struct {
 	ResourceQuotaInfo                    []*source.ResourceQuotaInfoResult
 }
 
+// ClusterSnapshot is a point-in-time view of the cluster made of independently collected components.
+//
+// A snapshot returned together with a non-nil error from `SnapshotProvider.SnapshotOf` is incomplete:
+// each component that failed to collect is nil. Check for a component with `Has` before using it.
 type ClusterSnapshot struct {
 	ClusterInfo *clusters.ClusterInfo
 	Kubernetes  *KubernetesSnapshot
 	NodeStats   *NodeStatsSummary
 	Metrics     *MetricsSummary
+}
+
+// SnapshotComponent names one independently collected part of a `ClusterSnapshot`.
+type SnapshotComponent string
+
+const (
+	ComponentClusterInfo SnapshotComponent = "cluster-info"
+	ComponentKubernetes  SnapshotComponent = "kubernetes"
+	ComponentNodeStats   SnapshotComponent = "node-stats"
+	ComponentMetrics     SnapshotComponent = "metrics"
+)
+
+// Has reports whether the snapshot holds the given component.
+func (cs *ClusterSnapshot) Has(c SnapshotComponent) bool {
+	if cs == nil {
+		return false
+	}
+
+	switch c {
+	case ComponentClusterInfo:
+		return cs.ClusterInfo != nil
+	case ComponentKubernetes:
+		return cs.Kubernetes != nil
+	case ComponentNodeStats:
+		return cs.NodeStats != nil
+	case ComponentMetrics:
+		return cs.Metrics != nil
+	}
+	return false
+}
+
+// Missing returns the components out of `required` that the snapshot does not hold.
+func (cs *ClusterSnapshot) Missing(required []SnapshotComponent) []SnapshotComponent {
+	var missing []SnapshotComponent
+	for _, c := range required {
+		if !cs.Has(c) {
+			missing = append(missing, c)
+		}
+	}
+	return missing
+}
+
+// ComponentRequirer is an optional interface that an Emitter can implement to say which snapshot
+// components it needs. The exporter only calls `Init` with a snapshot that holds every component in
+// InitComponents, retrying on later intervals until it does, and skips an `Emit` whose snapshot lacks
+// any component in EmitComponents.
+//
+// An emitter that does not implement it is only given complete snapshots (no component failed).
+type ComponentRequirer interface {
+	// InitComponents returns the components `Init` reads.
+	InitComponents() []SnapshotComponent
+
+	// EmitComponents returns the components `Emit` cannot run without. An emitter that can carry on with
+	// whatever a snapshot holds, keeping what it already has for the rest, returns none.
+	EmitComponents() []SnapshotComponent
 }
 
 // Emitter is a contract for an implementation which is directly sent cluster data snapshots on
@@ -229,6 +287,14 @@ type Emitter interface {
 
 	// Emit emits the `ClusterSnapshot` based on the emitter's implementation.
 	Emit(context.Context, *ClusterSnapshot) error
+}
+
+// HealthDetailer is an optional interface that an Emitter can implement to describe a degraded state that
+// does not fail the liveness check, such as never having been initialized. The agent shows the detail in the
+// body of a healthy /healthz response so that an operator can see it. It returns an empty string when there
+// is nothing to report.
+type HealthDetailer interface {
+	HealthDetail() string
 }
 
 // HealthChecker is an optional interface that an Emitter can implement to participate

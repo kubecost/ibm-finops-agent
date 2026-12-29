@@ -60,7 +60,7 @@ var _ = Describe("Raw node data", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err).To(
 				BeUnwrappableErrorWith(
-					HaveLen(4),
+					HaveLen(5),
 					HaveEach(MatchError(ContainSubstring("error retrieving node data")))),
 			)
 			Expect(len(data)).To(BeNumerically("==", 0))
@@ -79,9 +79,24 @@ var _ = Describe("Raw node data", func() {
 			}
 
 			nodes := getReadyNodes(mockNcs.cache)
-			Expect(len(nodes)).To(BeNumerically("==", 4))
+			Expect(len(nodes)).To(BeNumerically("==", 5))
 			// Note: Nodes.jsonl isn't in any order
 			Expect(nodes[0].ObjectMeta.Name).Should(Equal("nodename4"))
+		})
+
+		It("uses the first InternalIP of a dual-stack node for the direct kubelet URL", func() {
+			var dualStack *v1.Node
+			for _, n := range getReadyNodes(NewMockClusterCache()) {
+				if n.Name == "nodename5" {
+					dualStack = n
+				}
+			}
+			Expect(dualStack).ToNot(BeNil())
+
+			direct, err := setupDirectNodeAPI(dualStack)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(direct.formatEndpoint("stats/summary")).To(
+				Equal("https://[2001:db8::1]:10250/stats/summary"))
 		})
 	})
 

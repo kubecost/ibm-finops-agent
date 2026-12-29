@@ -49,18 +49,29 @@ func (ke *KubecostEmitter) ID() emitter.EmitterID {
 	return emitter.KubecostEmitterID
 }
 
+// InitComponents returns the snapshot components Init builds the adapters from. It does not read node stats,
+// so a node stats failure does not stop the emitter.
+func (ke *KubecostEmitter) InitComponents() []emitter.SnapshotComponent {
+	return []emitter.SnapshotComponent{
+		emitter.ComponentClusterInfo,
+		emitter.ComponentKubernetes,
+		emitter.ComponentMetrics,
+	}
+}
+
+// EmitComponents returns none: Emit hands the snapshot to the data source adapter, which replaces the data it
+// holds for each component the snapshot has and keeps what it holds for the rest. So when a metrics query
+// fails (metrics are all-or-nothing, so the whole Metrics component is dropped) the emitter still takes the
+// Kubernetes and cluster info updates, and keeps serving the last complete metrics snapshots.
+func (ke *KubecostEmitter) EmitComponents() []emitter.SnapshotComponent {
+	return nil
+}
+
+// Init prepares the emitter and starts its export controllers.
+//
+// The exporter calls Init again on the next interval when it returns an error, so every step that can fail
+// comes first, before anything is constructed or started, and a failed Init leaves the emitter untouched.
 func (ke *KubecostEmitter) Init(snapshot *emitter.ClusterSnapshot) error {
-	clusterInfo := adapters.NewClusterInfoProviderAdapter(snapshot.ClusterInfo)
-	clusterMap := adapters.NewClusterMapAdapter(snapshot.ClusterInfo)
-	clusterCache := adapters.NewClusterCacheAdapter(snapshot.Kubernetes)
-	metricsQuerier := adapters.NewMetricsQuerierAdapter(snapshot.Metrics)
-
-	// create our updateable adapter that will drive the opencost exporters
-	dataSource := adapters.NewOpenCostDataSourceAdapter(clusterInfo, clusterMap, clusterCache, metricsQuerier, ke.config.QueryResolution)
-
-	costModel := costmodel.NewCostModel(ke.config.ClusterUID, dataSource, ke.cloudCostProvider, clusterCache, clusterMap, dataSource.BatchDuration())
-
-	// Setup exporters for kubecost pipelines
 	bucketConfig, err := os.ReadFile(ke.config.BucketConfigFile)
 	if err != nil {
 		log.Errorf("Failed to initialize bucket output storage, please check your configuration and bucket security settings: %s", err)
@@ -74,6 +85,16 @@ func (ke *KubecostEmitter) Init(snapshot *emitter.ClusterSnapshot) error {
 	}
 
 	log.Infof("Successfully created bucket storage")
+
+	clusterInfo := adapters.NewClusterInfoProviderAdapter(snapshot.ClusterInfo)
+	clusterMap := adapters.NewClusterMapAdapter(snapshot.ClusterInfo)
+	clusterCache := adapters.NewClusterCacheAdapter(snapshot.Kubernetes)
+	metricsQuerier := adapters.NewMetricsQuerierAdapter(snapshot.Metrics)
+
+	// create our updateable adapter that will drive the opencost exporters
+	dataSource := adapters.NewOpenCostDataSourceAdapter(clusterInfo, clusterMap, clusterCache, metricsQuerier, ke.config.QueryResolution)
+
+	costModel := costmodel.NewCostModel(ke.config.ClusterUID, dataSource, ke.cloudCostProvider, clusterCache, clusterMap, dataSource.BatchDuration())
 
 	pipelineConfig := exporter.NewPipelinesExportConfig(ke.config.AppName, ke.config.ClusterUID, ke.config.ClusterName, ke.config.EmitLegacyDateModels, ke.config.EmitKubeModel)
 	if ke.config.EmitAllocationMinuteResolution {
